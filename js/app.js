@@ -1,0 +1,921 @@
+import {
+  LANGUAGES,
+  QUICK_TARGET_LANGS,
+  PROVIDERS,
+  DEMO_TEXT_SAMPLE,
+  DEMO_MENU_SAMPLE,
+  getLanguageByCode,
+} from './config.js';
+import { loadState, saveState, getActiveProviderConfig } from './storage.js';
+import { compressImageFile } from './image-utils.js';
+import { translateText, translateImage, testConnection } from './api.js';
+
+const state = loadState();
+
+let currentTextResult = null;
+let currentImageData = null; // { base64, mimeType, dataUrl, width, height, sizeKB, name }
+let currentImageResult = null;
+let showRawImageText = false;
+let isTextBusy = false;
+let isImageBusy = false;
+let draftProvider = state.provider;
+let toastTimer = null;
+
+// DOM Elements
+const els = {
+  providerBadgeBtn: document.getElementById('providerBadgeBtn'),
+  providerStatusDot: document.getElementById('providerStatusDot'),
+  providerBadgeLabel: document.getElementById('providerBadgeLabel'),
+  openSettingsBtn: document.getElementById('openSettingsBtn'),
+
+  sourceLangSelect: document.getElementById('sourceLangSelect'),
+  targetLangSelect: document.getElementById('targetLangSelect'),
+  swapLangBtn: document.getElementById('swapLangBtn'),
+
+  setupBanner: document.getElementById('setupBanner'),
+  bannerSettingsBtn: document.getElementById('bannerSettingsBtn'),
+  bannerDemoBtn: document.getElementById('bannerDemoBtn'),
+
+  textPanel: document.getElementById('textPanel'),
+  imagePanel: document.getElementById('imagePanel'),
+  tabTextBtn: document.getElementById('tabTextBtn'),
+  tabImageBtn: document.getElementById('tabImageBtn'),
+
+  quickTargetChips: document.getElementById('quickTargetChips'),
+  textInputLabel: document.getElementById('textInputLabel'),
+  pasteTextBtn: document.getElementById('pasteTextBtn'),
+  clearTextBtn: document.getElementById('clearTextBtn'),
+  sourceTextarea: document.getElementById('sourceTextarea'),
+  charCount: document.getElementById('charCount'),
+  translateTextBtn: document.getElementById('translateTextBtn'),
+  textErrorBox: document.getElementById('textErrorBox'),
+  textResultCard: document.getElementById('textResultCard'),
+  textResultLangLabel: document.getElementById('textResultLangLabel'),
+  textDetectedBadge: document.getElementById('textDetectedBadge'),
+  translatedOutput: document.getElementById('translatedOutput'),
+  pronunciationOutput: document.getElementById('pronunciationOutput'),
+  notesOutput: document.getElementById('notesOutput'),
+  copyTextBtn: document.getElementById('copyTextBtn'),
+  showLargeTextBtn: document.getElementById('showLargeTextBtn'),
+
+  modeStructuredBtn: document.getElementById('modeStructuredBtn'),
+  modePlainBtn: document.getElementById('modePlainBtn'),
+  cameraInput: document.getElementById('cameraInput'),
+  galleryInput: document.getElementById('galleryInput'),
+  imageUploadCard: document.getElementById('imageUploadCard'),
+  takePhotoBtn: document.getElementById('takePhotoBtn'),
+  pickGalleryBtn: document.getElementById('pickGalleryBtn'),
+  tryMenuDemoBtn: document.getElementById('tryMenuDemoBtn'),
+  imagePreviewCard: document.getElementById('imagePreviewCard'),
+  previewThumb: document.getElementById('previewThumb'),
+  previewTitle: document.getElementById('previewTitle'),
+  previewMeta: document.getElementById('previewMeta'),
+  changePhotoBtn: document.getElementById('changePhotoBtn'),
+  retranslateImageBtn: document.getElementById('retranslateImageBtn'),
+  imageLoadingCard: document.getElementById('imageLoadingCard'),
+  imageErrorBox: document.getElementById('imageErrorBox'),
+  imageResultArea: document.getElementById('imageResultArea'),
+  imageSceneBadge: document.getElementById('imageSceneBadge'),
+  imageDetectedBadge: document.getElementById('imageDetectedBadge'),
+  toggleRawViewBtn: document.getElementById('toggleRawViewBtn'),
+  copyImageResultBtn: document.getElementById('copyImageResultBtn'),
+  imageSummaryText: document.getElementById('imageSummaryText'),
+  structuredResultsContainer: document.getElementById('structuredResultsContainer'),
+  plainImageResultCard: document.getElementById('plainImageResultCard'),
+  plainImageResultText: document.getElementById('plainImageResultText'),
+  menuTapHint: document.getElementById('menuTapHint'),
+
+  settingsBackdrop: document.getElementById('settingsBackdrop'),
+  closeSettingsBtn: document.getElementById('closeSettingsBtn'),
+  chooseGeminiBtn: document.getElementById('chooseGeminiBtn'),
+  chooseOpenAIBtn: document.getElementById('chooseOpenAIBtn'),
+  apiKeyLabel: document.getElementById('apiKeyLabel'),
+  apiKeyHelpLink: document.getElementById('apiKeyHelpLink'),
+  apiKeyInput: document.getElementById('apiKeyInput'),
+  toggleKeyVisibilityBtn: document.getElementById('toggleKeyVisibilityBtn'),
+  modelSelect: document.getElementById('modelSelect'),
+  customModelInput: document.getElementById('customModelInput'),
+  baseUrlInput: document.getElementById('baseUrlInput'),
+  themePills: document.getElementById('themePills'),
+  testStatusBox: document.getElementById('testStatusBox'),
+  testConnectionBtn: document.getElementById('testConnectionBtn'),
+  saveSettingsBtn: document.getElementById('saveSettingsBtn'),
+
+  largeOverlay: document.getElementById('largeOverlay'),
+  closeLargeOverlayBtn: document.getElementById('closeLargeOverlayBtn'),
+  largeOverlayTag: document.getElementById('largeOverlayTag'),
+  largeOverlayMain: document.getElementById('largeOverlayMain'),
+  largeOverlaySub: document.getElementById('largeOverlaySub'),
+  largeOverlayPrice: document.getElementById('largeOverlayPrice'),
+
+  toast: document.getElementById('toast'),
+};
+
+function init() {
+  populateLanguageSelects();
+  applyTheme(state.preferences.theme);
+  renderProviderStatus();
+  switchTab(state.preferences.activeTab || 'text', false);
+  updateImageModeUI();
+  bindEvents();
+  registerServiceWorker();
+}
+
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {
+        // Ignore registration errors in unsupported contexts
+      });
+    });
+  }
+}
+
+function populateLanguageSelects() {
+  els.sourceLangSelect.innerHTML = '';
+  els.targetLangSelect.innerHTML = '';
+
+  for (const lang of LANGUAGES) {
+    const srcOpt = document.createElement('option');
+    srcOpt.value = lang.code;
+    srcOpt.textContent = lang.label;
+    els.sourceLangSelect.appendChild(srcOpt);
+
+    if (!lang.sourceOnly) {
+      const tgtOpt = document.createElement('option');
+      tgtOpt.value = lang.code;
+      tgtOpt.textContent = lang.label;
+      els.targetLangSelect.appendChild(tgtOpt);
+    }
+  }
+}
+
+function getCurrentLangPair() {
+  const isImage = state.preferences.activeTab === 'image';
+  return {
+    source: isImage ? state.preferences.imageSource : state.preferences.textSource,
+    target: isImage ? state.preferences.imageTarget : state.preferences.textTarget,
+  };
+}
+
+function setCurrentLangPair(source, target) {
+  if (state.preferences.activeTab === 'image') {
+    state.preferences.imageSource = source;
+    state.preferences.imageTarget = target;
+  } else {
+    state.preferences.textSource = source;
+    state.preferences.textTarget = target;
+  }
+  saveState(state);
+  syncLanguageUI();
+}
+
+function syncLanguageUI() {
+  const { source, target } = getCurrentLangPair();
+  els.sourceLangSelect.value = source;
+  els.targetLangSelect.value = target;
+  els.textInputLabel.textContent = getLanguageByCode(source).label;
+  els.textResultLangLabel.textContent = getLanguageByCode(target).label;
+  renderQuickTargetChips();
+}
+
+function renderQuickTargetChips() {
+  const { target } = getCurrentLangPair();
+  els.quickTargetChips.innerHTML = '<span class="chip-prefix">快速翻譯成：</span>';
+
+  for (const code of QUICK_TARGET_LANGS) {
+    const lang = getLanguageByCode(code);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `quick-chip${target === code ? ' active' : ''}`;
+    btn.textContent = lang.label;
+    btn.addEventListener('click', () => {
+      const { source } = getCurrentLangPair();
+      // If user picks same target as source, automatically swap source to auto or zh-TW
+      let nextSource = source;
+      if (source === code) {
+        nextSource = code === 'zh-TW' ? 'auto' : 'zh-TW';
+      }
+      setCurrentLangPair(nextSource, code);
+    });
+    els.quickTargetChips.appendChild(btn);
+  }
+}
+
+function switchTab(tab, persist = true) {
+  state.preferences.activeTab = tab;
+  if (persist) saveState(state);
+
+  const isText = tab === 'text';
+  els.textPanel.hidden = !isText;
+  els.imagePanel.hidden = isText;
+
+  els.tabTextBtn.classList.toggle('active', isText);
+  els.tabImageBtn.classList.toggle('active', !isText);
+  els.tabTextBtn.setAttribute('aria-current', isText ? 'page' : 'false');
+  els.tabImageBtn.setAttribute('aria-current', !isText ? 'page' : 'false');
+
+  syncLanguageUI();
+}
+
+function renderProviderStatus() {
+  const active = getActiveProviderConfig(state);
+  const hasKey = Boolean(active.apiKey);
+
+  els.providerStatusDot.className = `status-dot ${hasKey ? 'ready' : 'missing'}`;
+  els.providerBadgeLabel.textContent = hasKey
+    ? active.provider === 'gemini'
+      ? 'Gemini'
+      : 'OpenAI'
+    : '未設定 API';
+
+  els.setupBanner.hidden = hasKey;
+}
+
+function applyTheme(theme) {
+  if (theme === 'light' || theme === 'dark') {
+    document.documentElement.setAttribute('data-theme', theme);
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+  }
+}
+
+function showToast(message) {
+  els.toast.textContent = message;
+  els.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    els.toast.hidden = true;
+  }, 2200);
+}
+
+async function copyToClipboard(text) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('已複製到剪貼簿');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast('已複製到剪貼簿');
+  }
+}
+
+function openLargeOverlay({ tag, main, sub = '', price = '' }) {
+  els.largeOverlayTag.textContent = tag;
+  els.largeOverlayMain.textContent = main;
+  els.largeOverlaySub.textContent = sub;
+  els.largeOverlaySub.hidden = !sub;
+  els.largeOverlayPrice.textContent = price;
+  els.largeOverlayPrice.hidden = !price;
+  els.largeOverlay.hidden = false;
+}
+
+function closeLargeOverlay() {
+  els.largeOverlay.hidden = true;
+}
+
+/* ==========================================================================
+   Text Translation Flow
+   ========================================================================== */
+
+function updateCharCount() {
+  const text = els.sourceTextarea.value;
+  els.charCount.textContent = `${text.length} 字`;
+  els.clearTextBtn.hidden = text.length === 0;
+  // Auto-grow textarea height smoothly
+  els.sourceTextarea.style.height = 'auto';
+  els.sourceTextarea.style.height = `${Math.min(280, Math.max(112, els.sourceTextarea.scrollHeight))}px`;
+}
+
+function setTextBusy(busy) {
+  isTextBusy = busy;
+  els.translateTextBtn.disabled = busy;
+  els.translateTextBtn.querySelector('.btn-label').textContent = busy ? '翻譯中...' : '翻譯文字';
+  els.translateTextBtn.querySelector('.spinner').hidden = !busy;
+}
+
+function renderTextResult(result, targetCode) {
+  currentTextResult = result;
+  els.textErrorBox.hidden = true;
+  els.textResultCard.hidden = false;
+  els.textResultLangLabel.textContent = getLanguageByCode(targetCode).label;
+
+  if (result.detectedLanguage) {
+    els.textDetectedBadge.textContent = `來源：${result.detectedLanguage}`;
+    els.textDetectedBadge.hidden = false;
+  } else {
+    els.textDetectedBadge.hidden = true;
+  }
+
+  els.translatedOutput.textContent = result.translatedText;
+  els.pronunciationOutput.textContent = result.pronunciation || '';
+  els.pronunciationOutput.hidden = !result.pronunciation;
+  els.notesOutput.textContent = result.notes || '';
+  els.notesOutput.hidden = !result.notes;
+}
+
+async function handleTranslateText() {
+  if (isTextBusy) return;
+  const text = els.sourceTextarea.value.trim();
+  if (!text) {
+    showToast('請先輸入要翻譯的文字');
+    els.sourceTextarea.focus();
+    return;
+  }
+
+  const config = getActiveProviderConfig(state);
+  if (!config.apiKey) {
+    openSettingsModal();
+    showToast('請先填入 Gemini 或 OpenAI API Key');
+    return;
+  }
+
+  const { source, target } = getCurrentLangPair();
+  els.textErrorBox.hidden = true;
+  setTextBusy(true);
+
+  try {
+    const result = await translateText({
+      text,
+      sourceLang: source,
+      targetLang: target,
+      config,
+    });
+    renderTextResult(result, target);
+  } catch (err) {
+    els.textErrorBox.textContent = err.message || '翻譯失敗，請稍後再試。';
+    els.textErrorBox.hidden = false;
+  } finally {
+    setTextBusy(false);
+  }
+}
+
+function loadTextDemo() {
+  switchTab('text');
+  setCurrentLangPair(DEMO_TEXT_SAMPLE.sourceLang, DEMO_TEXT_SAMPLE.targetLang);
+  els.sourceTextarea.value = DEMO_TEXT_SAMPLE.input;
+  updateCharCount();
+  renderTextResult(DEMO_TEXT_SAMPLE.result, DEMO_TEXT_SAMPLE.targetLang);
+  showToast('已載入文字翻譯範例');
+}
+
+/* ==========================================================================
+   Image / Menu Translation Flow
+   ========================================================================== */
+
+function updateImageModeUI() {
+  const structured = Boolean(state.preferences.imageStructured);
+  els.modeStructuredBtn.classList.toggle('active', structured);
+  els.modePlainBtn.classList.toggle('active', !structured);
+  els.modeStructuredBtn.setAttribute('aria-selected', String(structured));
+  els.modePlainBtn.setAttribute('aria-selected', String(!structured));
+}
+
+function setImageBusy(busy) {
+  isImageBusy = busy;
+  els.retranslateImageBtn.disabled = busy;
+  els.retranslateImageBtn.querySelector('.btn-label').textContent = busy ? '辨識與翻譯中...' : '重新翻譯圖片';
+  els.retranslateImageBtn.querySelector('.spinner').hidden = !busy;
+  els.imageLoadingCard.hidden = !busy;
+}
+
+async function handleImageFileSelected(file) {
+  if (!file) return;
+  els.imageErrorBox.hidden = true;
+
+  try {
+    const compressed = await compressImageFile(file);
+    currentImageData = {
+      ...compressed,
+      name: file.name || '相簿照片',
+    };
+
+    els.previewThumb.src = compressed.dataUrl;
+    els.previewTitle.textContent = currentImageData.name;
+    els.previewMeta.textContent = `${compressed.width} × ${compressed.height}・約 ${compressed.sizeKB} KB`;
+
+    els.imageUploadCard.hidden = true;
+    els.imagePreviewCard.hidden = false;
+    els.imageResultArea.hidden = true;
+
+    const config = getActiveProviderConfig(state);
+    if (config.apiKey) {
+      await handleTranslateImage();
+    } else {
+      els.retranslateImageBtn.querySelector('.btn-label').textContent = '開始翻譯圖片';
+      showToast('已載入圖片，請先設定 API Key 後翻譯');
+    }
+  } catch (err) {
+    els.imageErrorBox.textContent = err.message || '圖片處理失敗，請換一張再試。';
+    els.imageErrorBox.hidden = false;
+  }
+}
+
+async function handleTranslateImage() {
+  if (isImageBusy || !currentImageData) return;
+
+  const config = getActiveProviderConfig(state);
+  if (!config.apiKey) {
+    openSettingsModal();
+    showToast('請先填入 Gemini 或 OpenAI API Key');
+    return;
+  }
+
+  const { source, target } = getCurrentLangPair();
+  els.imageErrorBox.hidden = true;
+  els.imageResultArea.hidden = true;
+  setImageBusy(true);
+
+  try {
+    const result = await translateImage({
+      image: currentImageData,
+      sourceLang: source,
+      targetLang: target,
+      structured: Boolean(state.preferences.imageStructured),
+      config,
+    });
+    renderImageResult(result);
+  } catch (err) {
+    els.imageErrorBox.textContent = err.message || '圖片翻譯失敗，請稍後再試。';
+    els.imageErrorBox.hidden = false;
+  } finally {
+    setImageBusy(false);
+  }
+}
+
+function renderImageResult(result) {
+  currentImageResult = result;
+  const hasSections = Array.isArray(result.sections) && result.sections.some((s) => s.items?.length > 0);
+  showRawImageText = !hasSections;
+
+  els.imageSceneBadge.textContent = result.sceneType || '圖片翻譯';
+  els.imageDetectedBadge.textContent = result.detectedLanguage ? `偵測：${result.detectedLanguage}` : '';
+  els.imageDetectedBadge.hidden = !result.detectedLanguage;
+
+  els.imageSummaryText.textContent = result.summary || '';
+  els.imageSummaryText.hidden = !result.summary;
+
+  els.toggleRawViewBtn.hidden = !hasSections;
+  els.toggleRawViewBtn.textContent = showRawImageText ? '結構卡片' : '純文字';
+
+  // Render structured menu / item sections
+  els.structuredResultsContainer.innerHTML = '';
+  if (hasSections) {
+    for (const section of result.sections) {
+      if (!section.items || section.items.length === 0) continue;
+
+      const sectionEl = document.createElement('div');
+      sectionEl.className = 'menu-section';
+
+      if (section.title) {
+        const headerEl = document.createElement('div');
+        headerEl.className = 'menu-section-header';
+        headerEl.textContent = section.title;
+        sectionEl.appendChild(headerEl);
+      }
+
+      for (const item of section.items) {
+        const itemBtn = document.createElement('button');
+        itemBtn.type = 'button';
+        itemBtn.className = 'menu-item-btn';
+
+        const topRow = document.createElement('div');
+        topRow.className = 'menu-item-top';
+
+        const titleEl = document.createElement('span');
+        titleEl.className = 'menu-item-translated';
+        titleEl.textContent = item.translated || item.original || '';
+        topRow.appendChild(titleEl);
+
+        if (item.price) {
+          const priceEl = document.createElement('span');
+          priceEl.className = 'menu-item-price';
+          priceEl.textContent = item.price;
+          topRow.appendChild(priceEl);
+        }
+
+        itemBtn.appendChild(topRow);
+
+        if (item.original && item.original !== item.translated) {
+          const origEl = document.createElement('span');
+          origEl.className = 'menu-item-original';
+          origEl.textContent = item.original;
+          itemBtn.appendChild(origEl);
+        }
+
+        if (item.note) {
+          const noteEl = document.createElement('span');
+          noteEl.className = 'menu-item-note';
+          noteEl.textContent = item.note;
+          itemBtn.appendChild(noteEl);
+        }
+
+        itemBtn.addEventListener('click', () => {
+          openLargeOverlay({
+            tag: '點餐 / 詢問時可出示此畫面',
+            main: item.original || item.translated,
+            sub: item.original ? item.translated : item.note || '',
+            price: item.price || '',
+          });
+        });
+
+        sectionEl.appendChild(itemBtn);
+      }
+
+      els.structuredResultsContainer.appendChild(sectionEl);
+    }
+  }
+
+  // Render plain text view
+  els.plainImageResultText.textContent = buildPlainCopyText(result);
+  updateImageResultViewMode();
+  els.imageResultArea.hidden = false;
+}
+
+function updateImageResultViewMode() {
+  const hasSections = els.structuredResultsContainer.children.length > 0;
+  const showingPlain = showRawImageText || !hasSections;
+  els.structuredResultsContainer.hidden = showingPlain;
+  els.plainImageResultCard.hidden = !showingPlain;
+  els.menuTapHint.hidden = showingPlain;
+  els.toggleRawViewBtn.textContent = showingPlain ? '結構卡片' : '純文字';
+}
+
+function buildPlainCopyText(result) {
+  if (!result) return '';
+  if (result.sections && result.sections.length > 0) {
+    const lines = [];
+    if (result.summary) lines.push(result.summary, '');
+    for (const sec of result.sections) {
+      if (sec.title) lines.push(`【${sec.title}】`);
+      for (const item of sec.items || []) {
+        const pricePart = item.price ? ` (${item.price})` : '';
+        const origPart = item.original ? ` / ${item.original}` : '';
+        lines.push(`• ${item.translated}${pricePart}${origPart}`);
+        if (item.note) lines.push(`  ${item.note}`);
+      }
+      lines.push('');
+    }
+    return lines.join('\n').trim();
+  }
+  return result.fullText || '';
+}
+
+function loadMenuDemo() {
+  switchTab('image');
+  setCurrentLangPair(DEMO_MENU_SAMPLE.sourceLang, DEMO_MENU_SAMPLE.targetLang);
+  els.imageUploadCard.hidden = false;
+  els.imagePreviewCard.hidden = true;
+  els.imageErrorBox.hidden = true;
+  renderImageResult(DEMO_MENU_SAMPLE.result);
+  showToast('已載入日式拉麵菜單翻譯範例');
+}
+
+/* ==========================================================================
+   Settings Modal
+   ========================================================================== */
+
+function openSettingsModal() {
+  draftProvider = state.provider;
+  els.testStatusBox.hidden = true;
+  renderSettingsFields(draftProvider);
+  renderThemePills();
+  els.settingsBackdrop.hidden = false;
+}
+
+function closeSettingsModal() {
+  els.settingsBackdrop.hidden = true;
+}
+
+function renderSettingsFields(providerId) {
+  const meta = PROVIDERS[providerId];
+  const saved = state.providers[providerId] || {};
+
+  els.chooseGeminiBtn.classList.toggle('selected', providerId === 'gemini');
+  els.chooseOpenAIBtn.classList.toggle('selected', providerId === 'openai');
+
+  els.apiKeyLabel.textContent = `${meta.name} API Key`;
+  els.apiKeyHelpLink.href = meta.keyHelpUrl;
+  els.apiKeyInput.placeholder = meta.keyPlaceholder;
+  els.apiKeyInput.value = saved.apiKey || '';
+  els.apiKeyInput.type = 'password';
+  els.toggleKeyVisibilityBtn.textContent = '顯示';
+
+  // Populate model dropdown
+  els.modelSelect.innerHTML = '';
+  let matchedPreset = false;
+  for (const m of meta.models) {
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    opt.textContent = m.label;
+    if (saved.model === m.id) matchedPreset = true;
+    els.modelSelect.appendChild(opt);
+  }
+  const customOpt = document.createElement('option');
+  customOpt.value = '__custom__';
+  customOpt.textContent = '自訂模型名稱...';
+  els.modelSelect.appendChild(customOpt);
+
+  if (matchedPreset || !saved.model) {
+    els.modelSelect.value = saved.model || meta.defaultModel;
+    els.customModelInput.hidden = true;
+    els.customModelInput.value = '';
+  } else {
+    els.modelSelect.value = '__custom__';
+    els.customModelInput.hidden = false;
+    els.customModelInput.value = saved.model;
+  }
+
+  els.baseUrlInput.value = saved.baseUrl || '';
+  els.baseUrlInput.placeholder = `預設：${meta.defaultBaseUrl}`;
+}
+
+function collectDraftProviderConfig() {
+  const meta = PROVIDERS[draftProvider];
+  const selectedModel =
+    els.modelSelect.value === '__custom__'
+      ? els.customModelInput.value.trim() || meta.defaultModel
+      : els.modelSelect.value;
+
+  return {
+    apiKey: els.apiKeyInput.value.trim(),
+    model: selectedModel,
+    baseUrl: els.baseUrlInput.value.trim(),
+  };
+}
+
+function persistDraftIntoState() {
+  state.provider = draftProvider;
+  state.providers[draftProvider] = collectDraftProviderConfig();
+  saveState(state);
+  renderProviderStatus();
+}
+
+function renderThemePills() {
+  const current = state.preferences.theme || 'auto';
+  els.themePills.querySelectorAll('.theme-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.theme === current);
+  });
+}
+
+async function handleTestConnection() {
+  const draft = collectDraftProviderConfig();
+  const meta = PROVIDERS[draftProvider];
+  const config = {
+    provider: draftProvider,
+    name: meta.name,
+    apiKey: draft.apiKey,
+    model: draft.model,
+    baseUrl: (draft.baseUrl || meta.defaultBaseUrl).replace(/\/+$/, ''),
+  };
+
+  els.testConnectionBtn.disabled = true;
+  els.testConnectionBtn.textContent = '測試中...';
+  els.testStatusBox.hidden = true;
+
+  try {
+    const res = await testConnection(config);
+    els.testStatusBox.className = 'status-box ok';
+    els.testStatusBox.textContent = res.message;
+    els.testStatusBox.hidden = false;
+  } catch (err) {
+    els.testStatusBox.className = 'status-box err';
+    els.testStatusBox.textContent = err.message || '連線測試失敗';
+    els.testStatusBox.hidden = false;
+  } finally {
+    els.testConnectionBtn.disabled = false;
+    els.testConnectionBtn.textContent = '測試連線';
+  }
+}
+
+/* ==========================================================================
+   Event Bindings
+   ========================================================================== */
+
+function bindEvents() {
+  // Navigation tabs
+  els.tabTextBtn.addEventListener('click', () => switchTab('text'));
+  els.tabImageBtn.addEventListener('click', () => switchTab('image'));
+
+  // Language selectors & swap
+  els.sourceLangSelect.addEventListener('change', () => {
+    const nextSource = els.sourceLangSelect.value;
+    let nextTarget = els.targetLangSelect.value;
+    if (nextSource !== 'auto' && nextSource === nextTarget) {
+      nextTarget = nextSource === 'zh-TW' ? 'ja' : 'zh-TW';
+    }
+    setCurrentLangPair(nextSource, nextTarget);
+  });
+
+  els.targetLangSelect.addEventListener('change', () => {
+    let nextSource = els.sourceLangSelect.value;
+    const nextTarget = els.targetLangSelect.value;
+    if (nextSource === nextTarget) {
+      nextSource = nextTarget === 'zh-TW' ? 'auto' : 'zh-TW';
+    }
+    setCurrentLangPair(nextSource, nextTarget);
+  });
+
+  els.swapLangBtn.addEventListener('click', () => {
+    els.swapLangBtn.classList.toggle('rotated');
+    const { source, target } = getCurrentLangPair();
+    if (source === 'auto') {
+      // Swap target into source, and default target to Traditional Chinese (or English if already zh-TW)
+      const nextTarget = target === 'zh-TW' ? 'ja' : 'zh-TW';
+      setCurrentLangPair(target, nextTarget);
+    } else {
+      setCurrentLangPair(target, source);
+    }
+
+    // If text tab has a translation result, swap it into input for quick back-translation
+    if (state.preferences.activeTab === 'text' && currentTextResult?.translatedText) {
+      els.sourceTextarea.value = currentTextResult.translatedText;
+      updateCharCount();
+    }
+  });
+
+  // Setup banner
+  els.bannerSettingsBtn.addEventListener('click', openSettingsModal);
+  els.bannerDemoBtn.addEventListener('click', () => {
+    if (state.preferences.activeTab === 'image') {
+      loadMenuDemo();
+    } else {
+      loadTextDemo();
+    }
+  });
+
+  // Text panel events
+  els.sourceTextarea.addEventListener('input', updateCharCount);
+  els.sourceTextarea.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      handleTranslateText();
+    }
+  });
+
+  els.pasteTextBtn.addEventListener('click', async () => {
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (clip) {
+        els.sourceTextarea.value = clip;
+        updateCharCount();
+        showToast('已貼上文字');
+      }
+    } catch {
+      showToast('請直接在輸入框長按貼上');
+      els.sourceTextarea.focus();
+    }
+  });
+
+  els.clearTextBtn.addEventListener('click', () => {
+    els.sourceTextarea.value = '';
+    updateCharCount();
+    els.textResultCard.hidden = true;
+    els.textErrorBox.hidden = true;
+    currentTextResult = null;
+    els.sourceTextarea.focus();
+  });
+
+  els.translateTextBtn.addEventListener('click', handleTranslateText);
+  els.copyTextBtn.addEventListener('click', () => copyToClipboard(currentTextResult?.translatedText || ''));
+  els.showLargeTextBtn.addEventListener('click', () => {
+    if (!currentTextResult?.translatedText) return;
+    const { target } = getCurrentLangPair();
+    openLargeOverlay({
+      tag: getLanguageByCode(target).label,
+      main: currentTextResult.translatedText,
+      sub: currentTextResult.pronunciation || '',
+    });
+  });
+
+  // Image panel events
+  els.modeStructuredBtn.addEventListener('click', () => {
+    state.preferences.imageStructured = true;
+    saveState(state);
+    updateImageModeUI();
+  });
+
+  els.modePlainBtn.addEventListener('click', () => {
+    state.preferences.imageStructured = false;
+    saveState(state);
+    updateImageModeUI();
+  });
+
+  els.takePhotoBtn.addEventListener('click', () => {
+    els.cameraInput.value = '';
+    els.cameraInput.click();
+  });
+
+  els.pickGalleryBtn.addEventListener('click', () => {
+    els.galleryInput.value = '';
+    els.galleryInput.click();
+  });
+
+  els.changePhotoBtn.addEventListener('click', () => {
+    els.galleryInput.value = '';
+    els.galleryInput.click();
+  });
+
+  els.cameraInput.addEventListener('change', (e) => handleImageFileSelected(e.target.files?.[0]));
+  els.galleryInput.addEventListener('change', (e) => handleImageFileSelected(e.target.files?.[0]));
+  els.retranslateImageBtn.addEventListener('click', handleTranslateImage);
+  els.tryMenuDemoBtn.addEventListener('click', loadMenuDemo);
+
+  // Drag & drop image support for desktop
+  els.imageUploadCard.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    els.imageUploadCard.classList.add('dragover');
+  });
+  els.imageUploadCard.addEventListener('dragleave', () => {
+    els.imageUploadCard.classList.remove('dragover');
+  });
+  els.imageUploadCard.addEventListener('drop', (e) => {
+    e.preventDefault();
+    els.imageUploadCard.classList.remove('dragover');
+    const file = e.dataTransfer?.files?.[0];
+    if (file && file.type.startsWith('image/')) {
+      handleImageFileSelected(file);
+    }
+  });
+
+  els.toggleRawViewBtn.addEventListener('click', () => {
+    showRawImageText = !showRawImageText;
+    updateImageResultViewMode();
+  });
+
+  els.copyImageResultBtn.addEventListener('click', () => {
+    copyToClipboard(buildPlainCopyText(currentImageResult));
+  });
+
+  // Settings modal events
+  els.openSettingsBtn.addEventListener('click', openSettingsModal);
+  els.providerBadgeBtn.addEventListener('click', openSettingsModal);
+  els.closeSettingsBtn.addEventListener('click', closeSettingsModal);
+  els.settingsBackdrop.addEventListener('click', (e) => {
+    if (e.target === els.settingsBackdrop) closeSettingsModal();
+  });
+
+  els.chooseGeminiBtn.addEventListener('click', () => {
+    state.providers[draftProvider] = collectDraftProviderConfig();
+    draftProvider = 'gemini';
+    els.testStatusBox.hidden = true;
+    renderSettingsFields(draftProvider);
+  });
+
+  els.chooseOpenAIBtn.addEventListener('click', () => {
+    state.providers[draftProvider] = collectDraftProviderConfig();
+    draftProvider = 'openai';
+    els.testStatusBox.hidden = true;
+    renderSettingsFields(draftProvider);
+  });
+
+  els.toggleKeyVisibilityBtn.addEventListener('click', () => {
+    const isHidden = els.apiKeyInput.type === 'password';
+    els.apiKeyInput.type = isHidden ? 'text' : 'password';
+    els.toggleKeyVisibilityBtn.textContent = isHidden ? '隱藏' : '顯示';
+  });
+
+  els.modelSelect.addEventListener('change', () => {
+    els.customModelInput.hidden = els.modelSelect.value !== '__custom__';
+    if (!els.customModelInput.hidden) els.customModelInput.focus();
+  });
+
+  els.themePills.querySelectorAll('.theme-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.preferences.theme = btn.dataset.theme;
+      saveState(state);
+      applyTheme(state.preferences.theme);
+      renderThemePills();
+    });
+  });
+
+  els.testConnectionBtn.addEventListener('click', handleTestConnection);
+  els.saveSettingsBtn.addEventListener('click', () => {
+    persistDraftIntoState();
+    closeSettingsModal();
+    showToast('設定已儲存');
+  });
+
+  // Large overlay
+  els.closeLargeOverlayBtn.addEventListener('click', closeLargeOverlay);
+  els.largeOverlay.addEventListener('click', (e) => {
+    if (e.target === els.largeOverlay) closeLargeOverlay();
+  });
+
+  // Escape key closes modals
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!els.largeOverlay.hidden) closeLargeOverlay();
+      else if (!els.settingsBackdrop.hidden) closeSettingsModal();
+    }
+  });
+}
+
+init();

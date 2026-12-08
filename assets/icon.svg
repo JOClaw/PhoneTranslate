@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#EFF6FF" stop-opacity="0.94"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- Back card -->
+  <rect x="196" y="180" width="232" height="232" rx="44" fill="#FFFFFF" fill-opacity="0.22"/>
+  <!-- Front card -->
+  <rect x="84" y="100" width="244" height="244" rx="46" fill="url(#card)"/>
+  <!-- Character 文 on front card -->
+  <text x="206" y="264" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang TC', 'Noto Sans TC', sans-serif" font-size="140" font-weight="700" fill="#1D4ED8">譯</text>
+  <!-- Character A on back card -->
+  <text x="348" y="346" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="112" font-weight="700" fill="#FFFFFF">A</text>
+  <!-- Bidirectional swap arrows -->
+  <g stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M126 392 H214"/>
+    <path d="M188 368 L214 392 L188 416"/>
+    <path d="M386 124 H298"/>
+    <path d="M324 100 L298 124 L324 148"/>
+  </g>
+</svg>

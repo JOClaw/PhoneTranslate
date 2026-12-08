@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>隨行譯 PhoneTranslate — iPhone 雙向文字與菜單圖片翻譯</title>
+  <meta name="description" content="專為 iPhone 打造的雙向語言翻譯 PWA，支援繁體中文、日文、英文等文字翻譯與菜單圖片結構化翻譯。" />
+
+  <!-- iOS PWA Meta Tags -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="隨行譯" />
+  <meta name="theme-color" content="#F5F4F0" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)" />
+
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  <link rel="apple-touch-icon" sizes="192x192" href="./assets/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="512x512" href="./assets/icon-512.png" />
+
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top App Bar -->
+    <header class="app-header">
+      <div class="brand-group">
+        <img src="./assets/icon.svg" alt="" class="brand-icon" width="32" height="32" />
+        <div class="brand-text">
+          <h1>隨行譯</h1>
+          <span class="brand-sub">PhoneTranslate</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" id="providerBadgeBtn" class="provider-pill" aria-label="切換或設定翻譯 API">
+          <span class="status-dot" id="providerStatusDot"></span>
+          <span id="providerBadgeLabel">未設定 API</span>
+        </button>
+        <button type="button" id="openSettingsBtn" class="icon-btn" aria-label="開啟設定">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Language Selector Bar -->
+    <section class="lang-bar" aria-label="語言選擇">
+      <div class="lang-select-wrap">
+        <label for="sourceLangSelect" class="sr-only">輸入語言</label>
+        <select id="sourceLangSelect" class="lang-select"></select>
+        <svg class="select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="6 9 12 15 18 9"></polyline>
+        </svg>
+      </div>
+
+      <button type="button" id="swapLangBtn" class="swap-btn" aria-label="交換輸入與輸出語言" title="交換語言">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="17 1 21 5 17 9"></polyline>
+          <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+          <polyline points="7 23 3 19 7 15"></polyline>
+          <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+        </svg>
+      </button>
+
+      <div class="lang-select-wrap">
+        <label for="targetLangSelect" class="sr-only">翻譯目標語言</label>
+        <select id="targetLangSelect" class="lang-select"></select>
+        <svg class="select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="6 9 12 15 18 9"></polyline>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Main Scrollable Content -->
+    <main class="main-content">
+      <!-- Setup Banner (hidden once API key is configured) -->
+      <div id="setupBanner" class="setup-banner" hidden>
+        <div class="setup-banner-text">
+          <strong>開始使用前請先設定 API Key</strong>
+          <p>支援 Google Gemini 與 OpenAI，金鑰僅儲存在您的手機本機。</p>
+        </div>
+        <div class="setup-banner-actions">
+          <button type="button" id="bannerSettingsBtn" class="btn btn-primary btn-sm">設定 API Key</button>
+          <button type="button" id="bannerDemoBtn" class="btn btn-ghost btn-sm">免 Key 試用範例</button>
+        </div>
+      </div>
+
+      <!-- TAB 1: TEXT TRANSLATION -->
+      <section id="textPanel" class="tab-panel" aria-label="文字翻譯">
+        <!-- Quick Target Language Chips -->
+        <div class="quick-chips" id="quickTargetChips" aria-label="快速切換目標語言"></div>
+
+        <!-- Input Card -->
+        <div class="card input-card">
+          <div class="card-top-row">
+            <span class="field-label" id="textInputLabel">繁體中文</span>
+            <div class="inline-actions">
+              <button type="button" id="pasteTextBtn" class="text-action-btn">貼上</button>
+              <button type="button" id="clearTextBtn" class="text-action-btn" hidden>清除</button>
+            </div>
+          </div>
+
+          <textarea
+            id="sourceTextarea"
+            class="source-textarea"
+            rows="4"
+            placeholder="輸入要翻譯的文字（例如：中文轉日文或英文）..."
+            enterkeyhint="done"
+          ></textarea>
+
+          <div class="input-card-footer">
+            <span id="charCount" class="char-count">0 字</span>
+            <button type="button" id="translateTextBtn" class="btn btn-primary">
+              <span class="btn-label">翻譯文字</span>
+              <span class="spinner" hidden aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Text Error Box -->
+        <div id="textErrorBox" class="error-banner" role="alert" hidden></div>
+
+        <!-- Text Output Card -->
+        <article id="textResultCard" class="card result-card" hidden>
+          <div class="card-top-row">
+            <div class="result-meta">
+              <span class="field-label accent" id="textResultLangLabel">日文</span>
+              <span class="meta-pill" id="textDetectedBadge" hidden></span>
+            </div>
+            <div class="inline-actions">
+              <button type="button" id="showLargeTextBtn" class="icon-chip-btn" title="大字顯示給對方看">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 3 21 3 21 9"></polyline>
+                  <polyline points="9 21 3 21 3 15"></polyline>
+                  <line x1="21" y1="3" x2="14" y2="10"></line>
+                  <line x1="3" y1="21" x2="10" y2="14"></line>
+                </svg>
+                <span>大字</span>
+              </button>
+              <button type="button" id="copyTextBtn" class="icon-chip-btn" title="複製譯文">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span>複製</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="translatedOutput" class="translated-output"></div>
+          <p id="pronunciationOutput" class="pronunciation-output" hidden></p>
+          <p id="notesOutput" class="notes-output" hidden></p>
+        </article>
+      </section>
+
+      <!-- TAB 2: IMAGE / MENU TRANSLATION -->
+      <section id="imagePanel" class="tab-panel" aria-label="圖片與菜單翻譯" hidden>
+        <!-- Mode Switch: Structured Menu vs Plain Text -->
+        <div class="segmented-bar" role="tablist" aria-label="圖片翻譯模式">
+          <button type="button" id="modeStructuredBtn" class="seg-btn active" role="tab" aria-selected="true">
+            菜單・結構化對照
+          </button>
+          <button type="button" id="modePlainBtn" class="seg-btn" role="tab" aria-selected="false">
+            純文字翻譯
+          </button>
+        </div>
+
+        <!-- Hidden File Inputs for iPhone Camera & Photo Library -->
+        <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden />
+        <input type="file" id="galleryInput" accept="image/*" hidden />
+
+        <!-- Empty Upload Dropzone / Action Card -->
+        <div id="imageUploadCard" class="card upload-card">
+          <div class="upload-illustration" aria-hidden="true">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+              <circle cx="12" cy="13" r="4"></circle>
+            </svg>
+          </div>
+          <h2 class="upload-title">拍攝或上傳外文圖片</h2>
+          <p class="upload-desc">自動辨識日文、英文菜單、招牌與商品標籤，整理品項、價格並附上原文對照。</p>
+
+          <div class="upload-actions">
+            <button type="button" id="takePhotoBtn" class="btn btn-primary btn-block">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                <circle cx="12" cy="13" r="4"></circle>
+              </svg>
+              <span>拍照翻譯</span>
+            </button>
+            <button type="button" id="pickGalleryBtn" class="btn btn-secondary btn-block">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                <polyline points="21 15 16 10 5 21"></polyline>
+              </svg>
+              <span>從相簿選擇</span>
+            </button>
+          </div>
+
+          <button type="button" id="tryMenuDemoBtn" class="link-btn">查看拉麵菜單翻譯範例 →</button>
+        </div>
+
+        <!-- Selected Image Preview Bar -->
+        <div id="imagePreviewCard" class="card preview-card" hidden>
+          <div class="preview-header">
+            <div class="preview-thumb-wrap">
+              <img id="previewThumb" src="" alt="已選擇的圖片預覽" class="preview-thumb" />
+              <div class="preview-info">
+                <strong id="previewTitle">已載入圖片</strong>
+                <span id="previewMeta" class="preview-meta"></span>
+              </div>
+            </div>
+            <div class="preview-btns">
+              <button type="button" id="changePhotoBtn" class="text-action-btn">換一張</button>
+            </div>
+          </div>
+
+          <div class="preview-footer">
+            <button type="button" id="retranslateImageBtn" class="btn btn-primary btn-block">
+              <span class="btn-label">開始翻譯圖片</span>
+              <span class="spinner" hidden aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Image Loading Skeleton -->
+        <div id="imageLoadingCard" class="card loading-card" hidden>
+          <div class="loading-row">
+            <span class="spinner dark" aria-hidden="true"></span>
+            <div>
+              <strong>AI 正在辨識並翻譯圖片...</strong>
+              <p>正在解析文字排版、品項與價格，通常需要 2–5 秒。</p>
+            </div>
+          </div>
+          <div class="skeleton-line lg"></div>
+          <div class="skeleton-line md"></div>
+          <div class="skeleton-line sm"></div>
+        </div>
+
+        <!-- Image Error Box -->
+        <div id="imageErrorBox" class="error-banner" role="alert" hidden></div>
+
+        <!-- Image Translation Result -->
+        <section id="imageResultArea" class="image-result-area" hidden>
+          <div class="result-toolbar">
+            <div class="result-badges">
+              <span id="imageSceneBadge" class="scene-badge">餐廳菜單</span>
+              <span id="imageDetectedBadge" class="meta-pill">偵測：日文</span>
+            </div>
+            <div class="inline-actions">
+              <button type="button" id="toggleRawViewBtn" class="icon-chip-btn">純文字</button>
+              <button type="button" id="copyImageResultBtn" class="icon-chip-btn">複製全部</button>
+            </div>
+          </div>
+
+          <p id="imageSummaryText" class="image-summary" hidden></p>
+
+          <!-- Structured Menu / Item Cards -->
+          <div id="structuredResultsContainer" class="sections-stack"></div>
+
+          <!-- Plain Text Fallback / Toggle View -->
+          <div id="plainImageResultCard" class="card plain-image-card" hidden>
+            <div id="plainImageResultText" class="translated-output"></div>
+          </div>
+
+          <p class="tap-hint" id="menuTapHint" hidden>點擊任一品項可放大原文，方便點餐時直接指給店員看。</p>
+        </section>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Bar (iOS Style) -->
+    <nav class="bottom-nav" aria-label="主要功能切換">
+      <button type="button" id="tabTextBtn" class="nav-tab active" aria-current="page">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 8l6 6"></path>
+          <path d="M4 14l6-6 2-3"></path>
+          <path d="M2 5h12"></path>
+          <path d="M7 2h1"></path>
+          <path d="M22 22l-5-10-5 10"></path>
+          <path d="M14 18h6"></path>
+        </svg>
+        <span>文字翻譯</span>
+      </button>
+
+      <button type="button" id="tabImageBtn" class="nav-tab">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+          <circle cx="12" cy="13" r="4"></circle>
+        </svg>
+        <span>圖片／菜單</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Settings Bottom Sheet Modal -->
+  <div id="settingsBackdrop" class="sheet-backdrop" hidden>
+    <div class="bottom-sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h2 id="settingsTitle">API 與 App 設定</h2>
+        <button type="button" id="closeSettingsBtn" class="icon-btn" aria-label="關閉設定">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="sheet-body">
+        <!-- Provider Switch -->
+        <div class="form-group">
+          <label class="form-label">選擇 AI 翻譯引擎</label>
+          <div class="provider-grid">
+            <button type="button" class="provider-card" data-provider="gemini" id="chooseGeminiBtn">
+              <strong>Google Gemini</strong>
+              <span>推薦・圖片菜單辨識佳</span>
+            </button>
+            <button type="button" class="provider-card" data-provider="openai" id="chooseOpenAIBtn">
+              <strong>OpenAI</strong>
+              <span>GPT-4o 多模態穩定</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- API Key Input -->
+        <div class="form-group">
+          <div class="label-row">
+            <label for="apiKeyInput" class="form-label" id="apiKeyLabel">Google Gemini API Key</label>
+            <a id="apiKeyHelpLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="help-link">取得 Key ↗</a>
+          </div>
+          <div class="password-wrap">
+            <input type="password" id="apiKeyInput" class="text-input" placeholder="AIzaSy..." autocomplete="off" spellcheck="false" />
+            <button type="button" id="toggleKeyVisibilityBtn" class="eye-btn" aria-label="顯示或隱藏 API Key">顯示</button>
+          </div>
+          <p class="form-hint">API Key 僅保存在此裝置的瀏覽器本機，不會傳送到任何第三方伺服器。</p>
+        </div>
+
+        <!-- Model Select -->
+        <div class="form-group">
+          <label for="modelSelect" class="form-label">模型選擇</label>
+          <select id="modelSelect" class="text-input"></select>
+          <input type="text" id="customModelInput" class="text-input mt-8" placeholder="輸入自訂模型名稱" hidden />
+        </div>
+
+        <!-- Advanced Base URL -->
+        <details class="advanced-details">
+          <summary>進階設定（自訂 API Base URL）</summary>
+          <div class="form-group mt-10">
+            <label for="baseUrlInput" class="form-label">自訂 Base URL（留空使用官方預設）</label>
+            <input type="url" id="baseUrlInput" class="text-input" placeholder="留空使用官方預設端點" autocomplete="off" />
+          </div>
+        </details>
+
+        <!-- Theme Selector -->
+        <div class="form-group">
+          <label class="form-label">外觀主題</label>
+          <div class="theme-pills" id="themePills">
+            <button type="button" class="theme-pill" data-theme="auto">跟隨系統</button>
+            <button type="button" class="theme-pill" data-theme="light">淺色</button>
+            <button type="button" class="theme-pill" data-theme="dark">深色</button>
+          </div>
+        </div>
+
+        <!-- Connection Test Status -->
+        <div id="testStatusBox" class="status-box" hidden></div>
+
+        <!-- Action Buttons -->
+        <div class="sheet-actions">
+          <button type="button" id="testConnectionBtn" class="btn btn-secondary">測試連線</button>
+          <button type="button" id="saveSettingsBtn" class="btn btn-primary">儲存設定</button>
+        </div>
+
+        <!-- iPhone PWA Install Guide -->
+        <div class="ios-guide-box">
+          <strong>在 iPhone 當成 App 使用</strong>
+          <p>用 Safari 開啟此網頁 → 點擊底部「分享」圖示 → 選擇「加入主畫面」，即可從桌面一鍵啟動。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Large Display Overlay (Show to Staff / Fullscreen Text) -->
+  <div id="largeOverlay" class="large-overlay" hidden role="dialog" aria-modal="true" aria-label="大字顯示">
+    <button type="button" id="closeLargeOverlayBtn" class="large-close-btn" aria-label="關閉大字顯示">關閉 ✕</button>
+    <div class="large-overlay-content">
+      <span id="largeOverlayTag" class="large-tag"></span>
+      <div id="largeOverlayMain" class="large-main"></div>
+      <div id="largeOverlaySub" class="large-sub" hidden></div>
+      <div id="largeOverlayPrice" class="large-price" hidden></div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
