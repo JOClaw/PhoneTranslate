@@ -1,4 +1,4 @@
-const CACHE_NAME = 'phonetranslate-v5';
+const CACHE_NAME = 'phonetranslate-v6';
 const APP_SHELL = [
   './',
   './index.html',
@@ -42,19 +42,16 @@ self.addEventListener('fetch', (event) => {
   // Never cache external AI API calls
   if (url.origin !== self.location.origin) return;
 
+  // Network-first so updates take effect immediately on refresh; fallback to cache offline
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
-
-      return cached || networkFetch;
-    })
+    fetch(request)
+      .then((response) => {
+        if (response && response.status === 200) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
+        return response;
+      })
+      .catch(() => caches.match(request))
   );
 });

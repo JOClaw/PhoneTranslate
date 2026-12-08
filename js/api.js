@@ -277,7 +277,7 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
   const buildBody = ({ useStrictSchema, useSamplingParams }) => ({
     model: config.model,
     ...(useSamplingParams ? { temperature: 0.15, frequency_penalty: 0.25 } : {}),
-    max_completion_tokens: 2500,
+    max_completion_tokens: 6000,
     messages: [
       {
         role: 'system',
