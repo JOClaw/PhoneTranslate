@@ -274,14 +274,15 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
       ]
     : prompt;
 
-  const buildBody = ({ useStrictSchema, useTemperature }) => ({
+  const buildBody = ({ useStrictSchema, useSamplingParams }) => ({
     model: config.model,
-    ...(useTemperature ? { temperature: 0 } : {}),
+    ...(useSamplingParams ? { temperature: 0.15, frequency_penalty: 0.25 } : {}),
+    max_completion_tokens: 2500,
     messages: [
       {
         role: 'system',
         content:
-          'You are a deterministic, precise bilingual translator specializing in travel, menus, signs, and documents. Always strictly follow the exact JSON schema provided.',
+          'You are a precise bilingual translator specializing in travel, menus, signs, and documents. Always translate all output into the requested target language—never leave text untranslated in the source language, and never repeat the same phrase or line in a loop. Always strictly follow the exact JSON schema provided.',
       },
       { role: 'user', content: userContent },
     ],
@@ -317,20 +318,20 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
   };
 
   let useStrictSchema = Boolean(schema);
-  let useTemperature = true;
+  let useSamplingParams = true;
 
-  let { res, text } = await send(buildBody({ useStrictSchema, useTemperature }));
+  let { res, text } = await send(buildBody({ useStrictSchema, useSamplingParams }));
 
-  // Auto-retry if a newer reasoning/GPT-5 model rejects temperature: 0
-  if (!res.ok && res.status === 400 && /temperature/i.test(text)) {
-    useTemperature = false;
-    ({ res, text } = await send(buildBody({ useStrictSchema, useTemperature })));
+  // Auto-retry if a newer reasoning/GPT-5 model rejects temperature or frequency_penalty
+  if (!res.ok && res.status === 400 && /temperature|frequency_penalty/i.test(text)) {
+    useSamplingParams = false;
+    ({ res, text } = await send(buildBody({ useStrictSchema, useSamplingParams })));
   }
 
   // Auto-retry if a custom proxy/model rejects json_schema
   if (!res.ok && res.status === 400 && useStrictSchema && /json_schema|response_format/i.test(text)) {
     useStrictSchema = false;
-    ({ res, text } = await send(buildBody({ useStrictSchema, useTemperature })));
+    ({ res, text } = await send(buildBody({ useStrictSchema, useSamplingParams })));
   }
 
   if (!res.ok) {
@@ -355,11 +356,43 @@ async function runModel({ config, prompt, image = null, schema = null, schemaNam
   return callGemini({ config, prompt, image, schema });
 }
 
+/**
+ * Guards against LLM degeneration loops (e.g., repeating the same line 20+ times
+ * on dense or blurry handwritten menus) by collapsing 3+ consecutive identical lines.
+ */
+function collapseRepeatedLines(text) {
+  if (!text) return '';
+  const lines = text.split('\n');
+  const cleaned = [];
+  let prevNonEmpty = '';
+  let repeatCount = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (cleaned.length > 0 && cleaned[cleaned.length - 1] !== '') {
+        cleaned.push('');
+      }
+      continue;
+    }
+    if (trimmed === prevNonEmpty) {
+      repeatCount += 1;
+      if (repeatCount >= 2) continue;
+    } else {
+      prevNonEmpty = trimmed;
+      repeatCount = 0;
+    }
+    cleaned.push(line);
+  }
+
+  return cleaned.join('\n').trim();
+}
+
 function normalizeImageResult(parsed, fallbackLang, structured) {
   const detectedLanguage = String(parsed.detectedLanguage || fallbackLang || '').trim();
   const sceneType = String(parsed.sceneType || (structured ? '其他圖片' : '一般文字翻譯')).trim();
   const summary = String(parsed.summary || '').trim();
-  const fullText = String(parsed.fullText || '').trim();
+  const fullText = collapseRepeatedLines(String(parsed.fullText || '').trim());
 
   if (!structured) {
     return {
@@ -376,6 +409,7 @@ function normalizeImageResult(parsed, fallbackLang, structured) {
     sections = parsed.sections
       .map((sec) => {
         const title = String(sec?.title || '主要內容').trim();
+        const seenKeys = new Set();
         const items = Array.isArray(sec?.items)
           ? sec.items
               .map((item) => ({
@@ -384,7 +418,13 @@ function normalizeImageResult(parsed, fallbackLang, structured) {
                 price: String(item?.price || '').trim(),
                 note: String(item?.note || '').trim(),
               }))
-              .filter((item) => item.translated || item.original)
+              .filter((item) => {
+                if (!item.translated && !item.original) return false;
+                const dedupKey = `${item.translated}|${item.original}|${item.price}`;
+                if (seenKeys.has(dedupKey)) return false;
+                seenKeys.add(dedupKey);
+                return true;
+              })
           : [];
         return { title, items };
       })
@@ -467,10 +507,11 @@ export async function translateImage({ image, sourceLang, targetLang, structured
 
   const prompt = structured
     ? [
-        `Translate all visible text in this image into ${tgt.promptName}.`,
+        `You are translating an image into ${tgt.promptName}.`,
         sourceInstruction,
-        'Carefully read every visible text block in consistent reading order (top-to-bottom, left-to-right; or right-to-left for vertical Japanese menus), including stylized fonts, handwritten specials, prices, and footnotes.',
-        'If the target language is Traditional Chinese, use natural Taiwan Traditional Chinese (繁體中文).',
+        'Carefully read every clearly legible text block in consistent reading order (top-to-bottom, left-to-right; or right-to-left for vertical Japanese menus), including stylized fonts, handwritten specials, prices, and footnotes.',
+        `CRITICAL: Every "translated" field, section "title", and "fullText" MUST be translated into ${tgt.promptName} (if Traditional Chinese, use natural Taiwan Traditional Chinese 繁體中文). NEVER copy untranslated source text into "translated" or "fullText".`,
+        'CRITICAL: Do NOT hallucinate or repeat the same word/item over and over. If a part of handwriting is blurry or illegible, skip it instead of repeating guesses.',
         'STRICT FORMATTING RULES:',
         '1. Always group all visible items into "sections" (if there are no explicit headings on the image, put all items under a single section titled "主要內容"). Never leave "sections" empty when text is visible.',
         '2. Every distinct menu item, sign line, or label entry MUST be its own object in "items" with "translated", "original", "price", and "note".',
@@ -479,9 +520,10 @@ export async function translateImage({ image, sourceLang, targetLang, structured
         '5. Choose "sceneType" strictly from: 餐廳菜單, 招牌・告示, 商品標籤, 文件・說明, 其他圖片.',
       ].join('\n')
     : [
-        `Read all visible text in this image and translate it cleanly into ${tgt.promptName} in natural reading order.`,
+        `Translate all clearly legible text in this image into ${tgt.promptName} in natural reading order.`,
         sourceInstruction,
-        'If the target language is Traditional Chinese, use natural Taiwan Traditional Chinese (繁體中文).',
+        `CRITICAL: "fullText" MUST contain the TRANSLATED text in ${tgt.promptName} (if Traditional Chinese, use natural Taiwan Traditional Chinese 繁體中文). NEVER output untranslated original Japanese/English text in "fullText".`,
+        'CRITICAL: Do NOT repeat the same word or line in a loop. If handwritten text is illegible, omit it instead of repeating guesses.',
         'Put the complete translated text (preserving paragraphs and line breaks) into "fullText". Set "sceneType" to "一般文字翻譯" and "summary" to "".',
       ].join('\n');
 
