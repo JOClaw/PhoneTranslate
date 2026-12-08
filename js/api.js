@@ -1,5 +1,155 @@
 import { getLanguageByCode } from './config.js';
 
+/* ==========================================================================
+   Strict Structured Output Schemas (Shared by Gemini responseSchema & OpenAI json_schema)
+   ========================================================================== */
+
+const TEXT_RESULT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['detectedLanguage', 'translatedText', 'pronunciation', 'notes'],
+  properties: {
+    detectedLanguage: {
+      type: 'string',
+      description: 'Detected source language name in Traditional Chinese (e.g., 繁體中文, 日文, 英文)',
+    },
+    translatedText: {
+      type: 'string',
+      description: 'The natural translated text in the target language',
+    },
+    pronunciation: {
+      type: 'string',
+      description: 'Romaji/Hiragana if target is Japanese, Romanization if Korean, otherwise empty string',
+    },
+    notes: {
+      type: 'string',
+      description: 'Optional brief usage tip in Traditional Chinese (max 1 short sentence), or empty string',
+    },
+  },
+};
+
+const IMAGE_STRUCTURED_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['detectedLanguage', 'sceneType', 'summary', 'sections', 'fullText'],
+  properties: {
+    detectedLanguage: {
+      type: 'string',
+      description: 'Primary source language name in Traditional Chinese (e.g., 日文, 英文)',
+    },
+    sceneType: {
+      type: 'string',
+      enum: ['餐廳菜單', '招牌・告示', '商品標籤', '文件・說明', '其他圖片'],
+      description: 'Fixed category label for the image',
+    },
+    summary: {
+      type: 'string',
+      description: 'One concise sentence in Traditional Chinese summarizing the image',
+    },
+    sections: {
+      type: 'array',
+      description: 'Logical sections of items in reading order; must contain at least 1 section whenever text is visible',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['title', 'items'],
+        properties: {
+          title: {
+            type: 'string',
+            description: 'Section heading in target language (use 主要內容 if there is no explicit heading)',
+          },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['translated', 'original', 'price', 'note'],
+              properties: {
+                translated: {
+                  type: 'string',
+                  description: 'Natural translation in target language',
+                },
+                original: {
+                  type: 'string',
+                  description: 'Exact original text read from the image',
+                },
+                price: {
+                  type: 'string',
+                  description: 'Price with currency symbol if shown (e.g. ¥980, $12.50), otherwise empty string',
+                },
+                note: {
+                  type: 'string',
+                  description: 'Concise helpful explanation of dish/ingredients/context, or empty string',
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    fullText: {
+      type: 'string',
+      description: 'Clean plain-text version of the entire translation in reading order',
+    },
+  },
+};
+
+const IMAGE_PLAIN_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['detectedLanguage', 'sceneType', 'summary', 'fullText'],
+  properties: {
+    detectedLanguage: {
+      type: 'string',
+      description: 'Primary source language name in Traditional Chinese',
+    },
+    sceneType: {
+      type: 'string',
+      description: 'Always 一般文字翻譯',
+    },
+    summary: {
+      type: 'string',
+      description: 'Empty string',
+    },
+    fullText: {
+      type: 'string',
+      description: 'Complete translated text preserving paragraphs and line breaks',
+    },
+  },
+};
+
+const TEST_PING_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['ok'],
+  properties: {
+    ok: { type: 'boolean' },
+  },
+};
+
+/**
+ * Converts a JSON Schema object into Gemini v1beta responseSchema format
+ * (strips additionalProperties and uses uppercase OpenAPI type names).
+ */
+function toGeminiSchema(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  const out = {};
+  if (schema.type) out.type = String(schema.type).toUpperCase();
+  if (schema.description) out.description = schema.description;
+  if (Array.isArray(schema.enum)) out.enum = schema.enum;
+  if (Array.isArray(schema.required)) out.required = schema.required;
+  if (schema.properties) {
+    out.properties = {};
+    for (const [k, v] of Object.entries(schema.properties)) {
+      out.properties[k] = toGeminiSchema(v);
+    }
+  }
+  if (schema.items) {
+    out.items = toGeminiSchema(schema.items);
+  }
+  return out;
+}
+
 /**
  * Extracts a JSON object from an LLM response even if wrapped in markdown fences.
  */
@@ -52,7 +202,7 @@ function formatHttpError(status, bodyText, providerName) {
   return `${providerName} API 錯誤（HTTP ${status}）${detail ? '：' + detail : ''}`;
 }
 
-async function callGemini({ config, prompt, image, expectJson = true }) {
+async function callGemini({ config, prompt, image, schema }) {
   const endpoint = `${config.baseUrl}/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
   const parts = [{ text: prompt }];
 
@@ -65,26 +215,37 @@ async function callGemini({ config, prompt, image, expectJson = true }) {
     });
   }
 
-  const body = {
+  const buildBody = (useSchema) => ({
     contents: [{ role: 'user', parts }],
     generationConfig: {
-      temperature: 0.2,
-      ...(expectJson ? { responseMimeType: 'application/json' } : {}),
+      temperature: 0,
+      responseMimeType: 'application/json',
+      ...(useSchema && schema ? { responseSchema: toGeminiSchema(schema) } : {}),
     },
+  });
+
+  const send = async (body) => {
+    let res;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw new Error('無法連線至 Google Gemini API，請檢查網路連線。');
+    }
+    const text = await res.text();
+    return { res, text };
   };
 
-  let res;
-  try {
-    res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw new Error('無法連線至 Google Gemini API，請檢查網路連線。');
+  let { res, text } = await send(buildBody(true));
+
+  // Graceful fallback if a custom endpoint or model rejects responseSchema
+  if (!res.ok && res.status === 400 && /responseSchema|schema/i.test(text)) {
+    ({ res, text } = await send(buildBody(false)));
   }
 
-  const text = await res.text();
   if (!res.ok) {
     throw new Error(formatHttpError(res.status, text, 'Google Gemini'));
   }
@@ -98,7 +259,7 @@ async function callGemini({ config, prompt, image, expectJson = true }) {
   return output;
 }
 
-async function callOpenAI({ config, prompt, image, expectJson = true }) {
+async function callOpenAI({ config, prompt, image, schema, schemaName = 'translation_result' }) {
   const endpoint = `${config.baseUrl}/chat/completions`;
   const userContent = image
     ? [
@@ -113,34 +274,65 @@ async function callOpenAI({ config, prompt, image, expectJson = true }) {
       ]
     : prompt;
 
-  const body = {
+  const buildBody = ({ useStrictSchema, useTemperature }) => ({
     model: config.model,
-    temperature: 0.2,
+    ...(useTemperature ? { temperature: 0 } : {}),
     messages: [
       {
         role: 'system',
-        content: 'You are a precise, natural bilingual translator specializing in travel, daily conversation, menus, signs, and documents. Always follow the requested JSON schema strictly.',
+        content:
+          'You are a deterministic, precise bilingual translator specializing in travel, menus, signs, and documents. Always strictly follow the exact JSON schema provided.',
       },
       { role: 'user', content: userContent },
     ],
-    ...(expectJson ? { response_format: { type: 'json_object' } } : {}),
+    response_format:
+      useStrictSchema && schema
+        ? {
+            type: 'json_schema',
+            json_schema: {
+              name: schemaName,
+              strict: true,
+              schema,
+            },
+          }
+        : { type: 'json_object' },
+  });
+
+  const send = async (body) => {
+    let res;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.apiKey}`,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw new Error('無法連線至 OpenAI API，請檢查網路連線。');
+    }
+    const text = await res.text();
+    return { res, text };
   };
 
-  let res;
-  try {
-    res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`,
-      },
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw new Error('無法連線至 OpenAI API，請檢查網路連線。');
+  let useStrictSchema = Boolean(schema);
+  let useTemperature = true;
+
+  let { res, text } = await send(buildBody({ useStrictSchema, useTemperature }));
+
+  // Auto-retry if a newer reasoning/GPT-5 model rejects temperature: 0
+  if (!res.ok && res.status === 400 && /temperature/i.test(text)) {
+    useTemperature = false;
+    ({ res, text } = await send(buildBody({ useStrictSchema, useTemperature })));
   }
 
-  const text = await res.text();
+  // Auto-retry if a custom proxy/model rejects json_schema
+  if (!res.ok && res.status === 400 && useStrictSchema && /json_schema|response_format/i.test(text)) {
+    useStrictSchema = false;
+    ({ res, text } = await send(buildBody({ useStrictSchema, useTemperature })));
+  }
+
   if (!res.ok) {
     throw new Error(formatHttpError(res.status, text, 'OpenAI'));
   }
@@ -153,14 +345,80 @@ async function callOpenAI({ config, prompt, image, expectJson = true }) {
   return output;
 }
 
-async function runModel({ config, prompt, image = null, expectJson = true }) {
+async function runModel({ config, prompt, image = null, schema = null, schemaName = 'translation_result' }) {
   if (!config.apiKey) {
     throw new Error('尚未設定 API Key，請先點擊右上角「設定」填入 Gemini 或 OpenAI API Key。');
   }
   if (config.provider === 'openai') {
-    return callOpenAI({ config, prompt, image, expectJson });
+    return callOpenAI({ config, prompt, image, schema, schemaName });
   }
-  return callGemini({ config, prompt, image, expectJson });
+  return callGemini({ config, prompt, image, schema });
+}
+
+function normalizeImageResult(parsed, fallbackLang, structured) {
+  const detectedLanguage = String(parsed.detectedLanguage || fallbackLang || '').trim();
+  const sceneType = String(parsed.sceneType || (structured ? '其他圖片' : '一般文字翻譯')).trim();
+  const summary = String(parsed.summary || '').trim();
+  const fullText = String(parsed.fullText || '').trim();
+
+  if (!structured) {
+    return {
+      detectedLanguage,
+      sceneType: '一般文字翻譯',
+      summary: '',
+      sections: [],
+      fullText,
+    };
+  }
+
+  let sections = [];
+  if (Array.isArray(parsed.sections)) {
+    sections = parsed.sections
+      .map((sec) => {
+        const title = String(sec?.title || '主要內容').trim();
+        const items = Array.isArray(sec?.items)
+          ? sec.items
+              .map((item) => ({
+                translated: String(item?.translated || '').trim(),
+                original: String(item?.original || '').trim(),
+                price: String(item?.price || '').trim(),
+                note: String(item?.note || '').trim(),
+              }))
+              .filter((item) => item.translated || item.original)
+          : [];
+        return { title, items };
+      })
+      .filter((sec) => sec.items.length > 0);
+  }
+
+  // Consistency guard: in structured mode, if the model returned only fullText, wrap lines into a section
+  if (sections.length === 0 && fullText) {
+    const lines = fullText
+      .split(/\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length > 0) {
+      sections = [
+        {
+          title: '主要內容',
+          items: lines.map((line) => ({
+            translated: line,
+            original: '',
+            price: '',
+            note: '',
+          })),
+        },
+      ];
+    }
+  }
+
+  return {
+    detectedLanguage,
+    sceneType,
+    summary,
+    sections,
+    fullText,
+  };
 }
 
 export async function translateText({ text, sourceLang, targetLang, config }) {
@@ -176,26 +434,25 @@ export async function translateText({ text, sourceLang, targetLang, config }) {
     `Translate the following text into ${tgt.promptName}.`,
     sourceInstruction,
     'Make the translation natural, idiomatic, and accurate in tone. If the target language is Traditional Chinese, use natural Taiwan Traditional Chinese (繁體中文).',
-    'Return ONLY a valid JSON object with these exact keys:',
-    '{',
-    '  "detectedLanguage": "Name of the detected source language in Traditional Chinese (e.g., 繁體中文, 日文, 英文)",',
-    '  "translatedText": "The translated text",',
-    '  "pronunciation": "Helpful reading/pronunciation guide if target is Japanese (Romaji or Hiragana) or Korean (Romanization); otherwise empty string",',
-    '  "notes": "Optional brief nuance or usage tip in Traditional Chinese (max 1 short sentence), or empty string if unnecessary"',
-    '}',
+    'Follow the required JSON schema strictly.',
     '',
     'Text to translate:',
     text,
   ].join('\n');
 
-  const raw = await runModel({ config, prompt, expectJson: true });
+  const raw = await runModel({
+    config,
+    prompt,
+    schema: TEXT_RESULT_SCHEMA,
+    schemaName: 'text_translation_result',
+  });
   const parsed = parseJsonResponse(raw);
 
   return {
-    detectedLanguage: parsed.detectedLanguage || src.label,
-    translatedText: parsed.translatedText || '',
-    pronunciation: parsed.pronunciation || '',
-    notes: parsed.notes || '',
+    detectedLanguage: String(parsed.detectedLanguage || src.label).trim(),
+    translatedText: String(parsed.translatedText || '').trim(),
+    pronunciation: String(parsed.pronunciation || '').trim(),
+    notes: String(parsed.notes || '').trim(),
   };
 }
 
@@ -210,62 +467,44 @@ export async function translateImage({ image, sourceLang, targetLang, structured
 
   const prompt = structured
     ? [
-        `You are translating an image (such as a restaurant menu, sign, product label, ticket, or document) into ${tgt.promptName}.`,
+        `Translate all visible text in this image into ${tgt.promptName}.`,
         sourceInstruction,
-        'Carefully read all visible text in the image, including vertical Japanese text, stylized menu fonts, handwritten specials, prices, and footnotes.',
+        'Carefully read every visible text block in consistent reading order (top-to-bottom, left-to-right; or right-to-left for vertical Japanese menus), including stylized fonts, handwritten specials, prices, and footnotes.',
         'If the target language is Traditional Chinese, use natural Taiwan Traditional Chinese (繁體中文).',
-        'Organize the translation clearly into logical sections and items with original text and prices preserved.',
-        'For dishes, ingredients, or culturally specific terms, include a concise helpful explanation in "note" (e.g., broth flavor, meat type, spiciness, or set meal contents).',
-        'Return ONLY a valid JSON object with this exact schema:',
-        '{',
-        '  "detectedLanguage": "Detected language name in Traditional Chinese (e.g., 日文, 英文)",',
-        '  "sceneType": "Short scene label in Traditional Chinese (e.g., 餐廳菜單, 招牌・告示, 商品標籤, 文件)",',
-        '  "summary": "One concise sentence in Traditional Chinese summarizing what this image is",',
-        '  "sections": [',
-        '    {',
-        '      "title": "Section heading in target language (or 主要內容 if ungrouped)",',
-        '      "items": [',
-        '        {',
-        '          "translated": "Natural translation in target language",',
-        '          "original": "Exact original text read from the image",',
-        '          "price": "Price if shown (e.g. ¥980, $12.50), otherwise empty string",',
-        '          "note": "Brief helpful explanation if useful, otherwise empty string"',
-        '        }',
-        '      ]',
-        '    }',
-        '  ],',
-        '  "fullText": "Clean plain-text version of the entire translation in reading order"',
-        '}',
+        'STRICT FORMATTING RULES:',
+        '1. Always group all visible items into "sections" (if there are no explicit headings on the image, put all items under a single section titled "主要內容"). Never leave "sections" empty when text is visible.',
+        '2. Every distinct menu item, sign line, or label entry MUST be its own object in "items" with "translated", "original", "price", and "note".',
+        '3. Preserve prices exactly with their currency symbol (e.g., ¥980, $12.50) in "price", or "" if none.',
+        '4. For dishes or culturally specific items, add a concise helpful note in "note" (broth/meat/spiciness/set contents), or "" if self-explanatory.',
+        '5. Choose "sceneType" strictly from: 餐廳菜單, 招牌・告示, 商品標籤, 文件・說明, 其他圖片.',
       ].join('\n')
     : [
         `Read all visible text in this image and translate it cleanly into ${tgt.promptName} in natural reading order.`,
         sourceInstruction,
         'If the target language is Traditional Chinese, use natural Taiwan Traditional Chinese (繁體中文).',
-        'Return ONLY a valid JSON object with this exact schema:',
-        '{',
-        '  "detectedLanguage": "Detected language name in Traditional Chinese",',
-        '  "sceneType": "一般文字翻譯",',
-        '  "summary": "",',
-        '  "sections": [],',
-        '  "fullText": "The complete translated text preserving paragraphs and line breaks"',
-        '}',
+        'Put the complete translated text (preserving paragraphs and line breaks) into "fullText". Set "sceneType" to "一般文字翻譯" and "summary" to "".',
       ].join('\n');
 
-  const raw = await runModel({ config, prompt, image, expectJson: true });
+  const raw = await runModel({
+    config,
+    prompt,
+    image,
+    schema: structured ? IMAGE_STRUCTURED_SCHEMA : IMAGE_PLAIN_SCHEMA,
+    schemaName: structured ? 'image_structured_translation' : 'image_plain_translation',
+  });
   const parsed = parseJsonResponse(raw);
 
-  return {
-    detectedLanguage: parsed.detectedLanguage || src.label,
-    sceneType: parsed.sceneType || '圖片翻譯',
-    summary: parsed.summary || '',
-    sections: Array.isArray(parsed.sections) ? parsed.sections : [],
-    fullText: parsed.fullText || '',
-  };
+  return normalizeImageResult(parsed, src.label, structured);
 }
 
 export async function testConnection(config) {
   const prompt = 'Reply with JSON: {"ok": true}';
-  const raw = await runModel({ config, prompt, expectJson: true });
+  const raw = await runModel({
+    config,
+    prompt,
+    schema: TEST_PING_SCHEMA,
+    schemaName: 'connection_ping',
+  });
   parseJsonResponse(raw);
   return {
     ok: true,
