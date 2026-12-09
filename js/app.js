@@ -20,6 +20,7 @@ let isTextBusy = false;
 let isImageBusy = false;
 let draftProvider = state.provider;
 let toastTimer = null;
+let pendingLongShareText = '';
 
 // DOM Elements
 const els = {
@@ -109,6 +110,13 @@ const els = {
   largeOverlayMain: document.getElementById('largeOverlayMain'),
   largeOverlaySub: document.getElementById('largeOverlaySub'),
   largeOverlayPrice: document.getElementById('largeOverlayPrice'),
+
+  longShareBackdrop: document.getElementById('longShareBackdrop'),
+  closeLongShareBtn: document.getElementById('closeLongShareBtn'),
+  longShareNativeBtn: document.getElementById('longShareNativeBtn'),
+  longShareCopyBtn: document.getElementById('longShareCopyBtn'),
+  longShareChunksLabel: document.getElementById('longShareChunksLabel'),
+  longShareChunksList: document.getElementById('longShareChunksList'),
 
   toast: document.getElementById('toast'),
 };
@@ -269,6 +277,7 @@ async function copyToClipboard(text) {
   }
 }
 
+const LINE_SHARE_BASE_URL = 'https://line.me/R/share?text=';
 const MAX_LINE_SHARE_URL_LEN = 2000;
 
 function buildTextSharePayload() {
@@ -284,43 +293,141 @@ function buildTextSharePayload() {
   return parts.join('\n');
 }
 
-function shareToLine(text) {
+function openLineShareUrl(text) {
+  const shareUrl = `${LINE_SHARE_BASE_URL}${encodeURIComponent(text)}`;
+  const popup = window.open(shareUrl, '_blank', 'noopener,noreferrer');
+  if (!popup) {
+    window.location.href = shareUrl;
+  }
+}
+
+function splitTextForLineShare(text) {
+  // Reserve ~45 encoded chars for prefix like "（12/12）\n"
+  const maxEncodedChunk = MAX_LINE_SHARE_URL_LEN - LINE_SHARE_BASE_URL.length - 45;
+  const rawChunks = [];
+  const lines = text.split('\n');
+  let current = '';
+
+  const splitLongLine = (line) => {
+    let remaining = line;
+    while (remaining.length > 0) {
+      let low = 1;
+      let high = remaining.length;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (encodeURIComponent(remaining.slice(0, mid)).length <= maxEncodedChunk) {
+          low = mid;
+        } else {
+          high = mid - 1;
+        }
+      }
+      rawChunks.push(remaining.slice(0, low));
+      remaining = remaining.slice(low);
+    }
+  };
+
+  for (const line of lines) {
+    const candidate = current ? `${current}\n${line}` : line;
+    if (encodeURIComponent(candidate).length <= maxEncodedChunk) {
+      current = candidate;
+      continue;
+    }
+
+    if (current) {
+      rawChunks.push(current);
+      current = '';
+    }
+
+    if (encodeURIComponent(line).length <= maxEncodedChunk) {
+      current = line;
+    } else {
+      splitLongLine(line);
+    }
+  }
+
+  if (current) {
+    rawChunks.push(current);
+  }
+
+  const total = rawChunks.length;
+  return rawChunks.map((chunk, idx) => `（${idx + 1}/${total}）\n${chunk}`);
+}
+
+function openLongShareModal(text) {
+  pendingLongShareText = text;
+  const canNativeShare = typeof navigator.share === 'function';
+  els.longShareNativeBtn.hidden = !canNativeShare;
+
+  const chunks = splitTextForLineShare(text);
+  els.longShareChunksLabel.textContent = `或分段依序分享到 LINE（共 ${chunks.length} 段，完整保留內容）`;
+  els.longShareChunksList.innerHTML = '';
+
+  chunks.forEach((chunkText, idx) => {
+    const card = document.createElement('div');
+    card.className = 'long-share-chunk-card';
+
+    const info = document.createElement('div');
+    info.className = 'long-share-chunk-info';
+
+    const title = document.createElement('strong');
+    title.textContent = `第 ${idx + 1} / ${chunks.length} 段`;
+
+    const preview = document.createElement('span');
+    preview.className = 'long-share-chunk-preview';
+    const firstBodyLine = chunkText.split('\n').slice(1).find((l) => l.trim()) || '';
+    preview.textContent = firstBodyLine;
+
+    info.appendChild(title);
+    info.appendChild(preview);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'icon-chip-btn line-share-btn long-share-chunk-btn';
+    btn.textContent = '分享到 LINE';
+    btn.addEventListener('click', () => {
+      openLineShareUrl(chunkText);
+      btn.classList.add('sent');
+      btn.textContent = '已開啟 ✓';
+    });
+
+    card.appendChild(info);
+    card.appendChild(btn);
+    els.longShareChunksList.appendChild(card);
+  });
+
+  els.longShareBackdrop.hidden = false;
+}
+
+function closeLongShareModal() {
+  els.longShareBackdrop.hidden = true;
+}
+
+async function shareToLine(text) {
   if (!text) {
     showToast('目前沒有可分享的翻譯結果');
     return;
   }
 
-  const baseUrl = 'https://line.me/R/share?text=';
-  let shareText = text;
-  let truncated = false;
+  if (LINE_SHARE_BASE_URL.length + encodeURIComponent(text).length <= MAX_LINE_SHARE_URL_LEN) {
+    openLineShareUrl(text);
+    return;
+  }
 
-  if (baseUrl.length + encodeURIComponent(shareText).length > MAX_LINE_SHARE_URL_LEN) {
-    truncated = true;
-    copyToClipboard(text);
-    const suffix = '\n\n…（內容較長，完整譯文已複製到剪貼簿）';
-    let low = 0;
-    let high = text.length;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      const candidate = text.slice(0, mid) + suffix;
-      if (baseUrl.length + encodeURIComponent(candidate).length <= MAX_LINE_SHARE_URL_LEN) {
-        low = mid;
-      } else {
-        high = mid - 1;
-      }
+  // Long content: prefer OS native share sheet (no URL length limit, can pick LINE directly)
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: '隨行譯翻譯結果',
+        text,
+      });
+      return;
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      // Fall through to long-share options sheet on unsupported/blocked contexts
     }
-    shareText = text.slice(0, low) + suffix;
   }
 
-  const shareUrl = `${baseUrl}${encodeURIComponent(shareText)}`;
-  const popup = window.open(shareUrl, '_blank', 'noopener,noreferrer');
-  if (!popup) {
-    window.location.href = shareUrl;
-  }
-
-  if (truncated) {
-    showToast('內容較長，已複製完整譯文並開啟 LINE');
-  }
+  openLongShareModal(text);
 }
 
 function openLargeOverlay({ tag, main, sub = '', price = '' }) {
@@ -963,6 +1070,31 @@ function bindEvents() {
     showToast('設定已儲存');
   });
 
+  // Long share modal
+  els.closeLongShareBtn.addEventListener('click', closeLongShareModal);
+  els.longShareBackdrop.addEventListener('click', (e) => {
+    if (e.target === els.longShareBackdrop) closeLongShareModal();
+  });
+  els.longShareNativeBtn.addEventListener('click', async () => {
+    if (!pendingLongShareText || typeof navigator.share !== 'function') return;
+    try {
+      await navigator.share({ title: '隨行譯翻譯結果', text: pendingLongShareText });
+      closeLongShareModal();
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        showToast('此瀏覽器不支援系統分享，請改用下方分段分享或複製全文');
+      }
+    }
+  });
+  els.longShareCopyBtn.addEventListener('click', () => {
+    if (!pendingLongShareText) return;
+    copyToClipboard(pendingLongShareText);
+    const lineHome = window.open('https://line.me/R/', '_blank', 'noopener,noreferrer');
+    if (!lineHome) {
+      showToast('已複製完整譯文，請開啟 LINE 貼上給好友');
+    }
+  });
+
   // Large overlay
   els.closeLargeOverlayBtn.addEventListener('click', closeLargeOverlay);
   els.largeOverlay.addEventListener('click', (e) => {
@@ -973,6 +1105,7 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!els.largeOverlay.hidden) closeLargeOverlay();
+      else if (!els.longShareBackdrop.hidden) closeLongShareModal();
       else if (!els.settingsBackdrop.hidden) closeSettingsModal();
     }
   });

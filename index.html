@@ -395,6 +395,42 @@
     </div>
   </div>
 
+  <!-- Long Content LINE Share Bottom Sheet -->
+  <div id="longShareBackdrop" class="sheet-backdrop" hidden>
+    <div class="bottom-sheet" role="dialog" aria-modal="true" aria-labelledby="longShareTitle">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h2 id="longShareTitle">完整分享長內容到 LINE</h2>
+        <button type="button" id="closeLongShareBtn" class="icon-btn" aria-label="關閉分享視窗">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="sheet-body">
+        <p class="long-share-desc">
+          譯文內容較長，超過單一 LINE 連結長度上限。可透過以下方式<strong>100% 完整保留</strong>並分享給好友：
+        </p>
+
+        <div class="long-share-quick-actions">
+          <button type="button" id="longShareNativeBtn" class="btn btn-primary btn-block" hidden>
+            系統分享（完整傳送到 LINE）
+          </button>
+          <button type="button" id="longShareCopyBtn" class="btn btn-secondary btn-block">
+            複製全文並開啟 LINE 貼上
+          </button>
+        </div>
+
+        <div class="form-group">
+          <span class="form-label" id="longShareChunksLabel">或分段依序分享到 LINE</span>
+          <div id="longShareChunksList" class="long-share-chunks"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Large Display Overlay (Show to Staff / Fullscreen Text) -->
   <div id="largeOverlay" class="large-overlay" hidden role="dialog" aria-modal="true" aria-label="大字顯示">
     <button type="button" id="closeLargeOverlayBtn" class="large-close-btn" aria-label="關閉大字顯示">關閉 ✕</button>

@@ -1356,6 +1356,67 @@ button {
   display: none;
 }
 
+/* Long Share Bottom Sheet */
+.long-share-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.long-share-quick-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.long-share-chunks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.long-share-chunk-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.long-share-chunk-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.long-share-chunk-info strong {
+  display: block;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.long-share-chunk-preview {
+  display: block;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.long-share-chunk-btn {
+  flex-shrink: 0;
+}
+
+.long-share-chunk-btn.sent {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
 @media (min-width: 600px) {
   .app-shell {
     padding-top: 14px;
