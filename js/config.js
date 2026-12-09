@@ -42,6 +42,22 @@ export const PROVIDERS = {
       { id: 'gpt-5.4', label: 'gpt-5.4' },
     ],
   },
+  ollama: {
+    id: 'ollama',
+    name: 'Ollama Cloud',
+    badge: '雲端開源模型',
+    defaultModel: 'gemma4:cloud',
+    defaultBaseUrl: 'https://ollama.com/api',
+    keyPlaceholder: 'Ollama API Key...',
+    keyHelpUrl: 'https://ollama.com/settings/keys',
+    keyHelpLabel: '前往 Ollama 取得 API Key',
+    models: [
+      { id: 'gpt-oss:20b-cloud', label: 'gpt-oss:20b-cloud' },
+      { id: 'gpt-oss:120b-cloud', label: 'gpt-oss:120b-cloud' },
+      { id: 'gemma4:cloud', label: 'gemma4:cloud' },
+      { id: 'gemma4:31b-cloud', label: 'gemma4:31b-cloud' },
+    ],
+  },
 };
 
 export function getLanguageByCode(code) {

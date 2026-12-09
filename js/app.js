@@ -92,6 +92,7 @@ const els = {
   closeSettingsBtn: document.getElementById('closeSettingsBtn'),
   chooseGeminiBtn: document.getElementById('chooseGeminiBtn'),
   chooseOpenAIBtn: document.getElementById('chooseOpenAIBtn'),
+  chooseOllamaBtn: document.getElementById('chooseOllamaBtn'),
   apiKeyLabel: document.getElementById('apiKeyLabel'),
   apiKeyHelpLink: document.getElementById('apiKeyHelpLink'),
   apiKeyInput: document.getElementById('apiKeyInput'),
@@ -232,11 +233,14 @@ function renderProviderStatus() {
   const active = getActiveProviderConfig(state);
   const hasKey = Boolean(active.apiKey);
 
+  const providerShortNames = {
+    gemini: 'Gemini',
+    openai: 'OpenAI',
+    ollama: 'Ollama',
+  };
   els.providerStatusDot.className = `status-dot ${hasKey ? 'ready' : 'missing'}`;
   els.providerBadgeLabel.textContent = hasKey
-    ? active.provider === 'gemini'
-      ? 'Gemini'
-      : 'OpenAI'
+    ? providerShortNames[active.provider] || active.name
     : '未設定 API';
 
   els.setupBanner.hidden = hasKey;
@@ -763,6 +767,7 @@ function renderSettingsFields(providerId) {
 
   els.chooseGeminiBtn.classList.toggle('selected', providerId === 'gemini');
   els.chooseOpenAIBtn.classList.toggle('selected', providerId === 'openai');
+  els.chooseOllamaBtn.classList.toggle('selected', providerId === 'ollama');
 
   els.apiKeyLabel.textContent = `${meta.name} API Key`;
   els.apiKeyHelpLink.href = meta.keyHelpUrl;
@@ -1039,6 +1044,13 @@ function bindEvents() {
   els.chooseOpenAIBtn.addEventListener('click', () => {
     state.providers[draftProvider] = collectDraftProviderConfig();
     draftProvider = 'openai';
+    els.testStatusBox.hidden = true;
+    renderSettingsFields(draftProvider);
+  });
+
+  els.chooseOllamaBtn.addEventListener('click', () => {
+    state.providers[draftProvider] = collectDraftProviderConfig();
+    draftProvider = 'ollama';
     els.testStatusBox.hidden = true;
     renderSettingsFields(draftProvider);
   });

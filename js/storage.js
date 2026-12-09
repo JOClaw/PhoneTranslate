@@ -15,6 +15,11 @@ const DEFAULT_STATE = {
       model: PROVIDERS.openai.defaultModel,
       baseUrl: '',
     },
+    ollama: {
+      apiKey: '',
+      model: PROVIDERS.ollama.defaultModel,
+      baseUrl: '',
+    },
   },
   preferences: {
     activeTab: 'text', // 'text' | 'image'
@@ -32,11 +37,13 @@ export function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return structuredClone(DEFAULT_STATE);
     const parsed = JSON.parse(raw);
+    const validProvider = parsed.provider && parsed.provider in PROVIDERS ? parsed.provider : 'gemini';
     return {
-      provider: parsed.provider === 'openai' ? 'openai' : 'gemini',
+      provider: validProvider,
       providers: {
         gemini: { ...DEFAULT_STATE.providers.gemini, ...(parsed.providers?.gemini || {}) },
         openai: { ...DEFAULT_STATE.providers.openai, ...(parsed.providers?.openai || {}) },
+        ollama: { ...DEFAULT_STATE.providers.ollama, ...(parsed.providers?.ollama || {}) },
       },
       preferences: { ...DEFAULT_STATE.preferences, ...(parsed.preferences || {}) },
     };

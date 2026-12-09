@@ -379,12 +379,93 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
   return output;
 }
 
+function resolveOllamaChatEndpoint(baseUrl) {
+  const clean = (baseUrl || 'https://ollama.com/api').replace(/\/+$/, '');
+  if (clean.endsWith('/chat')) return clean;
+  if (clean.endsWith('/api')) return `${clean}/chat`;
+  return `${clean}/api/chat`;
+}
+
+async function callOllama({ config, prompt, image, schema }) {
+  const endpoint = resolveOllamaChatEndpoint(config.baseUrl);
+  const schemaInstruction = schema
+    ? `\n\nReturn ONLY a single valid JSON object strictly matching this JSON Schema (no markdown fences, no extra text):\n${JSON.stringify(schema)}`
+    : '';
+
+  const userMessage = {
+    role: 'user',
+    content: prompt,
+    ...(image ? { images: [image.base64] } : {}),
+  };
+
+  const buildBody = (useJsonFormat) => ({
+    model: config.model,
+    stream: false,
+    ...(useJsonFormat ? { format: 'json' } : {}),
+    options: {
+      temperature: 0.15,
+    },
+    messages: [
+      {
+        role: 'system',
+        content:
+          'You are a precise bilingual translator specializing in travel, menus, signs, and documents. Always translate all output into the requested target language—never leave text untranslated in the source language, and never repeat the same phrase or line in a loop.' +
+          schemaInstruction,
+      },
+      userMessage,
+    ],
+  });
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (config.apiKey) {
+    headers.Authorization = `Bearer ${config.apiKey}`;
+  }
+
+  const send = async (body) => {
+    let res;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw new Error(
+        '無法連線至 Ollama API（請檢查網路連線；若為瀏覽器 CORS 限制，可在進階設定填寫自訂代理 Base URL）。'
+      );
+    }
+    const text = await res.text();
+    return { res, text };
+  };
+
+  let { res, text } = await send(buildBody(true));
+
+  // Graceful fallback if Ollama Cloud or a specific model rejects format: "json"
+  if (!res.ok && res.status === 400 && /format/i.test(text)) {
+    ({ res, text } = await send(buildBody(false)));
+  }
+
+  if (!res.ok) {
+    throw new Error(formatHttpError(res.status, text, 'Ollama Cloud'));
+  }
+
+  const data = JSON.parse(text);
+  const output = data?.message?.content || data?.response || '';
+  if (!output) {
+    throw new Error('Ollama 未回傳譯文，請重試。');
+  }
+  return output;
+}
+
 async function runModel({ config, prompt, image = null, schema = null, schemaName = 'translation_result' }) {
   if (!config.apiKey) {
-    throw new Error('尚未設定 API Key，請先點擊右上角「設定」填入 Gemini 或 OpenAI API Key。');
+    throw new Error('尚未設定 API Key，請先點擊右上角「設定」填入 Gemini、OpenAI 或 Ollama API Key。');
   }
   if (config.provider === 'openai') {
     return callOpenAI({ config, prompt, image, schema, schemaName });
+  }
+  if (config.provider === 'ollama') {
+    return callOllama({ config, prompt, image, schema });
   }
   return callGemini({ config, prompt, image, schema });
 }
