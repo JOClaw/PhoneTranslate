@@ -97,7 +97,7 @@ const IMAGE_STRUCTURED_SCHEMA = {
 const IMAGE_PLAIN_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['detectedLanguage', 'sceneType', 'summary', 'fullText'],
+  required: ['detectedLanguage', 'sceneType', 'summary', 'sections', 'fullText'],
   properties: {
     detectedLanguage: {
       type: 'string',
@@ -110,6 +110,39 @@ const IMAGE_PLAIN_SCHEMA = {
     summary: {
       type: 'string',
       description: 'Empty string',
+    },
+    sections: {
+      type: 'array',
+      description: 'Text blocks/paragraphs in reading order for side-by-side original and translated comparison',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['title', 'items'],
+        properties: {
+          title: {
+            type: 'string',
+            description: 'Section heading in target language (use 主要內容 if there is no explicit heading)',
+          },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['translated', 'original'],
+              properties: {
+                translated: {
+                  type: 'string',
+                  description: 'Natural translation in target language',
+                },
+                original: {
+                  type: 'string',
+                  description: 'Exact original text read from the image',
+                },
+              },
+            },
+          },
+        },
+      },
     },
     fullText: {
       type: 'string',
@@ -390,19 +423,11 @@ function collapseRepeatedLines(text) {
 
 function normalizeImageResult(parsed, fallbackLang, structured) {
   const detectedLanguage = String(parsed.detectedLanguage || fallbackLang || '').trim();
-  const sceneType = String(parsed.sceneType || (structured ? '其他圖片' : '一般文字翻譯')).trim();
-  const summary = String(parsed.summary || '').trim();
+  const sceneType = structured
+    ? String(parsed.sceneType || '其他圖片').trim()
+    : '一般文字翻譯';
+  const summary = structured ? String(parsed.summary || '').trim() : '';
   const fullText = collapseRepeatedLines(String(parsed.fullText || '').trim());
-
-  if (!structured) {
-    return {
-      detectedLanguage,
-      sceneType: '一般文字翻譯',
-      summary: '',
-      sections: [],
-      fullText,
-    };
-  }
 
   let sections = [];
   if (Array.isArray(parsed.sections)) {
@@ -520,11 +545,14 @@ export async function translateImage({ image, sourceLang, targetLang, structured
         '5. Choose "sceneType" strictly from: 餐廳菜單, 招牌・告示, 商品標籤, 文件・說明, 其他圖片.',
       ].join('\n')
     : [
-        `Translate all clearly legible text in this image into ${tgt.promptName} in natural reading order.`,
+        `Translate all clearly legible text in this image into ${tgt.promptName} in natural reading order, keeping a structured side-by-side comparison of original and translated text.`,
         sourceInstruction,
-        `CRITICAL: "fullText" MUST contain the TRANSLATED text in ${tgt.promptName} (if Traditional Chinese, use natural Taiwan Traditional Chinese 繁體中文). NEVER output untranslated original Japanese/English text in "fullText".`,
+        `CRITICAL: Every "translated" field, section "title", and "fullText" MUST contain the TRANSLATED text in ${tgt.promptName} (if Traditional Chinese, use natural Taiwan Traditional Chinese 繁體中文). NEVER output untranslated original Japanese/English text in "translated" or "fullText".`,
         'CRITICAL: Do NOT repeat the same word or line in a loop. If handwritten text is illegible, omit it instead of repeating guesses.',
-        'Put the complete translated text (preserving paragraphs and line breaks) into "fullText". Set "sceneType" to "一般文字翻譯" and "summary" to "".',
+        'STRICT FORMATTING RULES:',
+        '1. Group all visible paragraphs, lines, or text blocks into "sections" in reading order (if there are no explicit headings, use a single section titled "主要內容"). Never leave "sections" empty when text is visible.',
+        '2. Each distinct paragraph or text line MUST be an object in "items" with both "translated" and "original" (exact original text from the image).',
+        '3. Also put the complete translated text (preserving paragraphs and line breaks) into "fullText". Set "sceneType" to "一般文字翻譯" and "summary" to "".',
       ].join('\n');
 
   const raw = await runModel({
