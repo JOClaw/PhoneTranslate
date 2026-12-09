@@ -24,6 +24,8 @@
 
   --success: #15803D;
   --success-soft: rgba(21, 128, 61, 0.12);
+  --line-bg: rgba(6, 199, 85, 0.13);
+  --line-text: #059641;
   --danger: #DC2626;
   --danger-soft: rgba(220, 38, 38, 0.1);
 
@@ -62,6 +64,8 @@
 
     --success: #4ADE80;
     --success-soft: rgba(74, 222, 128, 0.15);
+    --line-bg: rgba(6, 199, 85, 0.18);
+    --line-text: #34D378;
     --danger: #F87171;
     --danger-soft: rgba(248, 113, 113, 0.16);
 
@@ -91,6 +95,8 @@
 
   --success: #4ADE80;
   --success-soft: rgba(74, 222, 128, 0.15);
+  --line-bg: rgba(6, 199, 85, 0.18);
+  --line-text: #34D378;
   --danger: #F87171;
   --danger-soft: rgba(248, 113, 113, 0.16);
 
@@ -435,6 +441,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 10px;
 }
@@ -453,6 +460,7 @@ button {
 .inline-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -485,6 +493,11 @@ button {
 
 .icon-chip-btn:active {
   transform: scale(0.95);
+}
+
+.icon-chip-btn.line-share-btn {
+  background: var(--line-bg);
+  color: var(--line-text);
 }
 
 /* Textarea & Text Output */

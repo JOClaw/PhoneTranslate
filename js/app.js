@@ -56,6 +56,7 @@ const els = {
   pronunciationOutput: document.getElementById('pronunciationOutput'),
   notesOutput: document.getElementById('notesOutput'),
   copyTextBtn: document.getElementById('copyTextBtn'),
+  shareTextLineBtn: document.getElementById('shareTextLineBtn'),
   showLargeTextBtn: document.getElementById('showLargeTextBtn'),
 
   modeStructuredBtn: document.getElementById('modeStructuredBtn'),
@@ -79,6 +80,7 @@ const els = {
   imageDetectedBadge: document.getElementById('imageDetectedBadge'),
   toggleRawViewBtn: document.getElementById('toggleRawViewBtn'),
   copyImageResultBtn: document.getElementById('copyImageResultBtn'),
+  shareImageLineBtn: document.getElementById('shareImageLineBtn'),
   imageSummaryText: document.getElementById('imageSummaryText'),
   structuredResultsContainer: document.getElementById('structuredResultsContainer'),
   plainImageResultCard: document.getElementById('plainImageResultCard'),
@@ -264,6 +266,60 @@ async function copyToClipboard(text) {
     document.execCommand('copy');
     document.body.removeChild(ta);
     showToast('已複製到剪貼簿');
+  }
+}
+
+const MAX_LINE_SHARE_URL_LEN = 2000;
+
+function buildTextSharePayload() {
+  if (!currentTextResult?.translatedText) return '';
+  const parts = [currentTextResult.translatedText];
+  if (currentTextResult.pronunciation) {
+    parts.push(`（讀音：${currentTextResult.pronunciation}）`);
+  }
+  const sourceText = els.sourceTextarea.value.trim();
+  if (sourceText) {
+    parts.push('', `原文：${sourceText}`);
+  }
+  return parts.join('\n');
+}
+
+function shareToLine(text) {
+  if (!text) {
+    showToast('目前沒有可分享的翻譯結果');
+    return;
+  }
+
+  const baseUrl = 'https://line.me/R/share?text=';
+  let shareText = text;
+  let truncated = false;
+
+  if (baseUrl.length + encodeURIComponent(shareText).length > MAX_LINE_SHARE_URL_LEN) {
+    truncated = true;
+    copyToClipboard(text);
+    const suffix = '\n\n…（內容較長，完整譯文已複製到剪貼簿）';
+    let low = 0;
+    let high = text.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      const candidate = text.slice(0, mid) + suffix;
+      if (baseUrl.length + encodeURIComponent(candidate).length <= MAX_LINE_SHARE_URL_LEN) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    shareText = text.slice(0, low) + suffix;
+  }
+
+  const shareUrl = `${baseUrl}${encodeURIComponent(shareText)}`;
+  const popup = window.open(shareUrl, '_blank', 'noopener,noreferrer');
+  if (!popup) {
+    window.location.href = shareUrl;
+  }
+
+  if (truncated) {
+    showToast('內容較長，已複製完整譯文並開啟 LINE');
   }
 }
 
@@ -785,6 +841,7 @@ function bindEvents() {
 
   els.translateTextBtn.addEventListener('click', handleTranslateText);
   els.copyTextBtn.addEventListener('click', () => copyToClipboard(currentTextResult?.translatedText || ''));
+  els.shareTextLineBtn.addEventListener('click', () => shareToLine(buildTextSharePayload()));
   els.showLargeTextBtn.addEventListener('click', () => {
     if (!currentTextResult?.translatedText) return;
     const { target } = getCurrentLangPair();
@@ -852,6 +909,9 @@ function bindEvents() {
 
   els.copyImageResultBtn.addEventListener('click', () => {
     copyToClipboard(buildPlainCopyText(currentImageResult));
+  });
+  els.shareImageLineBtn.addEventListener('click', () => {
+    shareToLine(buildPlainCopyText(currentImageResult));
   });
 
   // Settings modal events
