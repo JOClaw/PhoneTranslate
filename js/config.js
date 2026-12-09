@@ -39,6 +39,7 @@ export const PROVIDERS = {
     keyHelpLabel: '前往 OpenAI Platform 取得 API Key',
     models: [
       { id: 'gpt-4.1-mini', label: 'gpt-4.1-mini' },
+      { id: 'gpt-5.4', label: 'gpt-5.4' },
     ],
   },
 };
