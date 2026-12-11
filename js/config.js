@@ -47,14 +47,14 @@ export const PROVIDERS = {
     id: 'openrouter',
     name: 'OpenRouter',
     badge: '免費多模態模型',
-    defaultModel: 'google/gemma-4-26b-a4b-it:free',
+    defaultModel: 'google/gemma-3-4b-it',
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
     keyPlaceholder: 'sk-or-v1-...',
     keyHelpUrl: 'https://openrouter.ai/keys',
     keyHelpLabel: '前往 OpenRouter 取得 API Key',
     models: [
-      { id: 'google/gemma-4-26b-a4b-it:free', label: 'google/gemma-4-26b-a4b-it:free' },
-      { id: 'google/gemma-4-31b-it:free', label: 'google/gemma-4-31b-it:free' },
+      { id: 'google/gemma-3-4b-it', label: 'google/gemma-3-4b-it' },
+      { id: 'openai/gpt-oss-20b', label: 'openai/gpt-oss-20b' },
     ],
   },
 };
