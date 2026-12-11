@@ -15,9 +15,9 @@ const DEFAULT_STATE = {
       model: PROVIDERS.openai.defaultModel,
       baseUrl: '',
     },
-    ollama: {
+    openrouter: {
       apiKey: '',
-      model: PROVIDERS.ollama.defaultModel,
+      model: PROVIDERS.openrouter.defaultModel,
       baseUrl: '',
     },
   },
@@ -43,7 +43,7 @@ export function loadState() {
       providers: {
         gemini: { ...DEFAULT_STATE.providers.gemini, ...(parsed.providers?.gemini || {}) },
         openai: { ...DEFAULT_STATE.providers.openai, ...(parsed.providers?.openai || {}) },
-        ollama: { ...DEFAULT_STATE.providers.ollama, ...(parsed.providers?.ollama || {}) },
+        openrouter: { ...DEFAULT_STATE.providers.openrouter, ...(parsed.providers?.openrouter || {}) },
       },
       preferences: { ...DEFAULT_STATE.preferences, ...(parsed.preferences || {}) },
     };
