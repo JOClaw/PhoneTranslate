@@ -43,20 +43,6 @@ export const PROVIDERS = {
       { id: 'gpt-5.4', label: 'gpt-5.4' },
     ],
   },
-  openrouter: {
-    id: 'openrouter',
-    name: 'OpenRouter',
-    badge: '免費多模態模型',
-    defaultModel: 'google/gemma-3-4b-it',
-    defaultBaseUrl: 'https://openrouter.ai/api/v1',
-    keyPlaceholder: 'sk-or-v1-...',
-    keyHelpUrl: 'https://openrouter.ai/keys',
-    keyHelpLabel: '前往 OpenRouter 取得 API Key',
-    models: [
-      { id: 'google/gemma-3-4b-it', label: 'google/gemma-3-4b-it' },
-      { id: 'openai/gpt-oss-20b', label: 'openai/gpt-oss-20b' },
-    ],
-  },
 };
 
 export function getLanguageByCode(code) {

@@ -92,7 +92,6 @@ const els = {
   closeSettingsBtn: document.getElementById('closeSettingsBtn'),
   chooseGeminiBtn: document.getElementById('chooseGeminiBtn'),
   chooseOpenAIBtn: document.getElementById('chooseOpenAIBtn'),
-  chooseOpenRouterBtn: document.getElementById('chooseOpenRouterBtn'),
   apiKeyLabel: document.getElementById('apiKeyLabel'),
   apiKeyHelpLink: document.getElementById('apiKeyHelpLink'),
   apiKeyInput: document.getElementById('apiKeyInput'),
@@ -236,7 +235,6 @@ function renderProviderStatus() {
   const providerShortNames = {
     gemini: 'Gemini',
     openai: 'OpenAI',
-    openrouter: 'OpenRouter',
   };
   els.providerStatusDot.className = `status-dot ${hasKey ? 'ready' : 'missing'}`;
   els.providerBadgeLabel.textContent = hasKey
@@ -767,7 +765,6 @@ function renderSettingsFields(providerId) {
 
   els.chooseGeminiBtn.classList.toggle('selected', providerId === 'gemini');
   els.chooseOpenAIBtn.classList.toggle('selected', providerId === 'openai');
-  els.chooseOpenRouterBtn.classList.toggle('selected', providerId === 'openrouter');
 
   els.apiKeyLabel.textContent = `${meta.name} API Key`;
   els.apiKeyHelpLink.href = meta.keyHelpUrl;
@@ -1044,13 +1041,6 @@ function bindEvents() {
   els.chooseOpenAIBtn.addEventListener('click', () => {
     state.providers[draftProvider] = collectDraftProviderConfig();
     draftProvider = 'openai';
-    els.testStatusBox.hidden = true;
-    renderSettingsFields(draftProvider);
-  });
-
-  els.chooseOpenRouterBtn.addEventListener('click', () => {
-    state.providers[draftProvider] = collectDraftProviderConfig();
-    draftProvider = 'openrouter';
     els.testStatusBox.hidden = true;
     renderSettingsFields(draftProvider);
   });

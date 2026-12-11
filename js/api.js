@@ -379,110 +379,12 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
   return output;
 }
 
-async function callOpenRouter({ config, prompt, image, schema, schemaName = 'translation_result' }) {
-  const cleanBase = (config.baseUrl || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
-  const endpoint = cleanBase.endsWith('/chat/completions')
-    ? cleanBase
-    : `${cleanBase}/chat/completions`;
-
-  const userContent = image
-    ? [
-        { type: 'text', text: prompt },
-        {
-          type: 'image_url',
-          image_url: {
-            url: `data:${image.mimeType};base64,${image.base64}`,
-          },
-        },
-      ]
-    : prompt;
-
-  const schemaInstruction = schema
-    ? `\n\nReturn ONLY a single valid JSON object strictly matching this JSON Schema (no markdown fences, no extra text):\n${JSON.stringify(schema)}`
-    : '';
-
-  const buildBody = (formatMode) => ({
-    model: config.model,
-    temperature: 0.15,
-    max_tokens: 4096,
-    messages: [
-      {
-        role: 'system',
-        content:
-          'You are a precise bilingual translator specializing in travel, menus, signs, and documents. Always translate all output into the requested target language—never leave text untranslated in the source language, and never repeat the same phrase or line in a loop.' +
-          schemaInstruction,
-      },
-      { role: 'user', content: userContent },
-    ],
-    ...(formatMode === 'json_schema' && schema
-      ? {
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: schemaName,
-              strict: true,
-              schema,
-            },
-          },
-        }
-      : formatMode === 'json_object'
-        ? { response_format: { type: 'json_object' } }
-        : {}),
-  });
-
-  const headers = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${config.apiKey}`,
-    'HTTP-Referer': typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'https://joclaw.github.io',
-    'X-Title': 'PhoneTranslate',
-  };
-
-  const send = async (body) => {
-    let res;
-    try {
-      res = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-      });
-    } catch {
-      throw new Error('無法連線至 OpenRouter API，請檢查網路連線。');
-    }
-    const text = await res.text();
-    return { res, text };
-  };
-
-  // Try strict json_schema -> json_object -> plain prompt-guided JSON for maximum compatibility with :free models
-  let { res, text } = await send(buildBody(schema ? 'json_schema' : 'none'));
-
-  if (!res.ok && res.status === 400 && schema) {
-    ({ res, text } = await send(buildBody('json_object')));
-  }
-  if (!res.ok && res.status === 400) {
-    ({ res, text } = await send(buildBody('none')));
-  }
-
-  if (!res.ok) {
-    throw new Error(formatHttpError(res.status, text, 'OpenRouter'));
-  }
-
-  const data = JSON.parse(text);
-  const output = data?.choices?.[0]?.message?.content || '';
-  if (!output) {
-    throw new Error('OpenRouter 未回傳譯文，請重試。');
-  }
-  return output;
-}
-
 async function runModel({ config, prompt, image = null, schema = null, schemaName = 'translation_result' }) {
   if (!config.apiKey) {
-    throw new Error('尚未設定 API Key，請先點擊右上角「設定」填入 Gemini、OpenAI 或 OpenRouter API Key。');
+    throw new Error('尚未設定 API Key，請先點擊右上角「設定」填入 Gemini 或 OpenAI API Key。');
   }
   if (config.provider === 'openai') {
     return callOpenAI({ config, prompt, image, schema, schemaName });
-  }
-  if (config.provider === 'openrouter') {
-    return callOpenRouter({ config, prompt, image, schema, schemaName });
   }
   return callGemini({ config, prompt, image, schema });
 }

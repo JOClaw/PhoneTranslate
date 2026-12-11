@@ -15,11 +15,6 @@ const DEFAULT_STATE = {
       model: PROVIDERS.openai.defaultModel,
       baseUrl: '',
     },
-    openrouter: {
-      apiKey: '',
-      model: PROVIDERS.openrouter.defaultModel,
-      baseUrl: '',
-    },
   },
   preferences: {
     activeTab: 'text', // 'text' | 'image'
@@ -43,7 +38,6 @@ export function loadState() {
       providers: {
         gemini: { ...DEFAULT_STATE.providers.gemini, ...(parsed.providers?.gemini || {}) },
         openai: { ...DEFAULT_STATE.providers.openai, ...(parsed.providers?.openai || {}) },
-        openrouter: { ...DEFAULT_STATE.providers.openrouter, ...(parsed.providers?.openrouter || {}) },
       },
       preferences: { ...DEFAULT_STATE.preferences, ...(parsed.preferences || {}) },
     };
