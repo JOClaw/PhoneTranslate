@@ -18,14 +18,15 @@ export const PROVIDERS = {
     id: 'gemini',
     name: 'Google Gemini',
     badge: '推薦・圖片辨識佳',
-    defaultModel: 'gemini-3.8-flash',
+    defaultModel: 'gemini-3.7-flash',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     keyPlaceholder: 'AIzaSy...',
     keyHelpUrl: 'https://aistudio.google.com/apikey',
     keyHelpLabel: '前往 Google AI Studio 取得 API Key',
     models: [
-      { id: 'gemini-3.8-flash', label: 'gemini-3.8-flash' },
-      { id: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen' },
+      { id: 'gemini-3.7-flash', label: 'gemini-3.7-flash' },
+      { id: 'gemini-3.6-flash', label: 'gemini-3.6-flash' },
+      { id: 'gemini-3.5-flash-lite', label: 'gemini-3.5-flash-lite' },
     ],
   },
   openai: {

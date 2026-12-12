@@ -1,4 +1,4 @@
-const CACHE_NAME = 'phonetranslate-v18';
+const CACHE_NAME = 'phonetranslate-v19';
 const APP_SHELL = [
   './',
   './index.html',
