@@ -12,6 +12,16 @@ export function switchDraftProvider(draft, nextProvider, currentConfig) {
   return draft.providers[nextProvider] || {};
 }
 
+export const EMPTY_TEST_API_KEY_MESSAGE = '請先輸入 API Key 再測試連線。';
+
+export function validateConnectionTestDraft(draft) {
+  const apiKey = typeof draft?.apiKey === 'string' ? draft.apiKey.trim() : '';
+  if (!apiKey) {
+    return { ok: false, error: EMPTY_TEST_API_KEY_MESSAGE };
+  }
+  return { ok: true, error: '' };
+}
+
 export function commitSettingsDraft(state, draft, currentConfig) {
   if (!draft) return state;
   draft.providers[draft.provider] = { ...currentConfig };

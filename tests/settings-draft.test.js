@@ -4,6 +4,7 @@ import {
   commitSettingsDraft,
   createSettingsDraft,
   switchDraftProvider,
+  validateConnectionTestDraft,
 } from '../js/settings-draft.js';
 
 function createInitialState() {
@@ -96,5 +97,24 @@ describe('M1: settings modal provider draft isolation', () => {
     // Mutating draft after commit must not mutate committed state
     draft.providers.openai.apiKey = 'mutated-after-commit';
     assert.equal(state.providers.openai.apiKey, 'sk-saved');
+  });
+});
+
+describe('m6: settings connection test empty API key guard', () => {
+  it('rejects empty or whitespace-only API key with in-modal Traditional Chinese message', () => {
+    const emptyRes = validateConnectionTestDraft({ apiKey: '' });
+    assert.equal(emptyRes.ok, false);
+    assert.match(emptyRes.error, /請先輸入 API Key/);
+    assert.doesNotMatch(emptyRes.error, /右上角/);
+
+    const spaceRes = validateConnectionTestDraft({ apiKey: '   ' });
+    assert.equal(spaceRes.ok, false);
+    assert.match(spaceRes.error, /請先輸入 API Key/);
+  });
+
+  it('allows non-empty API key to proceed with connection test', () => {
+    const res = validateConnectionTestDraft({ apiKey: 'AIza-test-key' });
+    assert.equal(res.ok, true);
+    assert.equal(res.error, '');
   });
 });

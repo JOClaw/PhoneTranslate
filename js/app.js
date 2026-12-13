@@ -20,6 +20,7 @@ import {
   commitSettingsDraft,
   createSettingsDraft,
   switchDraftProvider,
+  validateConnectionTestDraft,
 } from './settings-draft.js';
 import { createImageTranslationRunner } from './image-translator.js';
 
@@ -834,6 +835,15 @@ function renderThemePills() {
 async function handleTestConnection() {
   const activeDraftProvider = settingsDraft?.provider || state.provider;
   const draft = collectDraftProviderConfig();
+  const validation = validateConnectionTestDraft(draft);
+  if (!validation.ok) {
+    els.testStatusBox.className = 'status-box err';
+    els.testStatusBox.textContent = validation.error;
+    els.testStatusBox.hidden = false;
+    els.apiKeyInput.focus();
+    return;
+  }
+
   const meta = PROVIDERS[activeDraftProvider];
   const config = {
     provider: activeDraftProvider,
