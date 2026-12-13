@@ -10,6 +10,7 @@ const APP_SHELL = [
   './js/api.js',
   './js/share.js',
   './js/settings-draft.js',
+  './js/image-translator.js',
   './js/app.js',
   './assets/icon.svg',
   './assets/icon-192.png',

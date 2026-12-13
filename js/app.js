@@ -20,6 +20,7 @@ import {
   createSettingsDraft,
   switchDraftProvider,
 } from './settings-draft.js';
+import { createImageTranslationRunner } from './image-translator.js';
 
 const state = loadState();
 
@@ -28,7 +29,7 @@ let currentImageData = null; // { base64, mimeType, dataUrl, width, height, size
 let currentImageResult = null;
 let showRawImageText = false;
 let isTextBusy = false;
-let isImageBusy = false;
+const imageTranslationRunner = createImageTranslationRunner();
 let settingsDraft = null;
 let toastTimer = null;
 let pendingLongShareText = '';
@@ -544,7 +545,6 @@ function updateImageModeUI() {
 }
 
 function setImageBusy(busy) {
-  isImageBusy = busy;
   els.retranslateImageBtn.disabled = busy;
   els.retranslateImageBtn.querySelector('.btn-label').textContent = busy ? '辨識與翻譯中...' : '重新翻譯圖片';
   els.retranslateImageBtn.querySelector('.spinner').hidden = !busy;
@@ -554,9 +554,12 @@ function setImageBusy(busy) {
 async function handleImageFileSelected(file) {
   if (!file) return;
   els.imageErrorBox.hidden = true;
+  const selectionId = imageTranslationRunner.invalidate(setImageBusy);
 
   try {
     const compressed = await compressImageFile(file);
+    if (selectionId !== imageTranslationRunner.latestId) return;
+
     currentImageData = {
       ...compressed,
       name: file.name || '相簿照片',
@@ -572,19 +575,21 @@ async function handleImageFileSelected(file) {
 
     const config = getActiveProviderConfig(state);
     if (config.apiKey) {
-      await handleTranslateImage();
+      await handleTranslateImage({ force: true });
     } else {
       els.retranslateImageBtn.querySelector('.btn-label').textContent = '開始翻譯圖片';
       showToast('已載入圖片，請先設定 API Key 後翻譯');
     }
   } catch (err) {
+    if (selectionId !== imageTranslationRunner.latestId) return;
     els.imageErrorBox.textContent = err.message || '圖片處理失敗，請換一張再試。';
     els.imageErrorBox.hidden = false;
   }
 }
 
-async function handleTranslateImage() {
-  if (isImageBusy || !currentImageData) return;
+async function handleTranslateImage({ force = false } = {}) {
+  if (!currentImageData) return;
+  if (!force && imageTranslationRunner.isBusy) return;
 
   const config = getActiveProviderConfig(state);
   if (!config.apiKey) {
@@ -593,26 +598,30 @@ async function handleTranslateImage() {
     return;
   }
 
+  const imageToTranslate = currentImageData;
   const { source, target } = getCurrentLangPair();
   els.imageErrorBox.hidden = true;
   els.imageResultArea.hidden = true;
-  setImageBusy(true);
 
-  try {
-    const result = await translateImage({
-      image: currentImageData,
-      sourceLang: source,
-      targetLang: target,
-      structured: Boolean(state.preferences.imageStructured),
-      config,
-    });
-    renderImageResult(result);
-  } catch (err) {
-    els.imageErrorBox.textContent = err.message || '圖片翻譯失敗，請稍後再試。';
-    els.imageErrorBox.hidden = false;
-  } finally {
-    setImageBusy(false);
-  }
+  await imageTranslationRunner.run(
+    () =>
+      translateImage({
+        image: imageToTranslate,
+        sourceLang: source,
+        targetLang: target,
+        structured: Boolean(state.preferences.imageStructured),
+        config,
+      }),
+    {
+      force,
+      onBusyChange: setImageBusy,
+      onSuccess: (result) => renderImageResult(result),
+      onError: (err) => {
+        els.imageErrorBox.textContent = err.message || '圖片翻譯失敗，請稍後再試。';
+        els.imageErrorBox.hidden = false;
+      },
+    }
+  );
 }
 
 function renderImageResult(result) {
@@ -993,7 +1002,7 @@ function bindEvents() {
 
   els.cameraInput.addEventListener('change', (e) => handleImageFileSelected(e.target.files?.[0]));
   els.galleryInput.addEventListener('change', (e) => handleImageFileSelected(e.target.files?.[0]));
-  els.retranslateImageBtn.addEventListener('click', handleTranslateImage);
+  els.retranslateImageBtn.addEventListener('click', () => handleTranslateImage());
   els.tryMenuDemoBtn.addEventListener('click', loadMenuDemo);
 
   // Drag & drop image support for desktop
