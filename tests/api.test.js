@@ -510,3 +510,71 @@ describe('m2: OpenAI 400 parameter fallback retry loop', () => {
     assert.equal(attempts, 2);
   });
 });
+
+describe('m3: collapseRepeatedLines preserves legitimate repeats and collapses degeneration loops', () => {
+  function mockImageFullText(fullText) {
+    globalThis.fetch = async () =>
+      makeJsonResponse({
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    detectedLanguage: '日文',
+                    sceneType: '餐廳菜單',
+                    summary: '',
+                    sections: [],
+                    fullText,
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+  }
+
+  it('preserves up to 3 consecutive identical lines such as repeated prices', async () => {
+    mockImageFullText('¥500\n¥500\n¥500');
+
+    const result = await translateImage({
+      image: SAMPLE_IMAGE,
+      sourceLang: 'ja',
+      targetLang: 'zh-TW',
+      structured: false,
+      config: GEMINI_CONFIG,
+    });
+
+    assert.equal(result.fullText, '¥500\n¥500\n¥500');
+  });
+
+  it('resets consecutive repeat count across blank lines', async () => {
+    mockImageFullText('¥500\n¥500\n\n¥500\n¥500');
+
+    const result = await translateImage({
+      image: SAMPLE_IMAGE,
+      sourceLang: 'ja',
+      targetLang: 'zh-TW',
+      structured: false,
+      config: GEMINI_CONFIG,
+    });
+
+    assert.equal(result.fullText, '¥500\n¥500\n\n¥500\n¥500');
+  });
+
+  it('collapses degeneration loops of 4 or more consecutive identical lines down to 1', async () => {
+    mockImageFullText('標題\n招牌拉麵\n招牌拉麵\n招牌拉麵\n招牌拉麵\n招牌拉麵\n結尾');
+
+    const result = await translateImage({
+      image: SAMPLE_IMAGE,
+      sourceLang: 'ja',
+      targetLang: 'zh-TW',
+      structured: false,
+      config: GEMINI_CONFIG,
+    });
+
+    assert.equal(result.fullText, '標題\n招牌拉麵\n結尾');
+  });
+});

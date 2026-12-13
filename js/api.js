@@ -442,35 +442,52 @@ async function runModel({ config, prompt, image = null, schema = null, schemaNam
   return callGemini({ config, prompt, image, schema, timeoutMs });
 }
 
+const REPEAT_COLLAPSE_THRESHOLD = 4;
+
 /**
  * Guards against LLM degeneration loops (e.g., repeating the same line 20+ times
- * on dense or blurry handwritten menus) by collapsing 3+ consecutive identical lines.
+ * on dense or blurry handwritten menus) by collapsing runs of 4+ consecutive
+ * identical non-empty lines down to 1, while preserving legitimate short repeats
+ * and resetting consecutive counts across blank lines.
  */
-function collapseRepeatedLines(text) {
+export function collapseRepeatedLines(text, threshold = REPEAT_COLLAPSE_THRESHOLD) {
   if (!text) return '';
-  const lines = text.split('\n');
+  const lines = String(text).split(/\r?\n/);
   const cleaned = [];
-  let prevNonEmpty = '';
-  let repeatCount = 0;
+  let runKey = '';
+  let runLines = [];
+
+  const flushRun = () => {
+    if (runLines.length === 0) return;
+    if (runLines.length >= threshold) {
+      cleaned.push(runLines[0]);
+    } else {
+      cleaned.push(...runLines);
+    }
+    runKey = '';
+    runLines = [];
+  };
 
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) {
+      flushRun();
       if (cleaned.length > 0 && cleaned[cleaned.length - 1] !== '') {
         cleaned.push('');
       }
       continue;
     }
-    if (trimmed === prevNonEmpty) {
-      repeatCount += 1;
-      if (repeatCount >= 2) continue;
+
+    if (trimmed === runKey) {
+      runLines.push(line);
     } else {
-      prevNonEmpty = trimmed;
-      repeatCount = 0;
+      flushRun();
+      runKey = trimmed;
+      runLines = [line];
     }
-    cleaned.push(line);
   }
 
+  flushRun();
   return cleaned.join('\n').trim();
 }
 
