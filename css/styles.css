@@ -280,7 +280,7 @@ button {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-primary);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   text-align: center;
   text-align-last: center;
@@ -1143,7 +1143,7 @@ button {
   border: 1px solid var(--border-strong);
   background: var(--bg);
   color: var(--text-primary);
-  font-size: 15px;
+  font-size: 16px;
 }
 
 .text-input:focus {
