@@ -236,7 +236,7 @@ function formatHttpError(status, bodyText, providerName) {
 }
 
 async function callGemini({ config, prompt, image, schema }) {
-  const endpoint = `${config.baseUrl}/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
+  const endpoint = `${config.baseUrl}/models/${encodeURIComponent(config.model)}:generateContent`;
   const parts = [{ text: prompt }];
 
   if (image) {
@@ -262,7 +262,10 @@ async function callGemini({ config, prompt, image, schema }) {
     try {
       res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': config.apiKey,
+        },
         body: JSON.stringify(body),
       });
     } catch {
