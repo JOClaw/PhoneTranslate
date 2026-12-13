@@ -1,4 +1,4 @@
-const CACHE_NAME = 'phonetranslate-v19';
+const CACHE_NAME = 'phonetranslate-v20';
 const APP_SHELL = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const APP_SHELL = [
   './js/storage.js',
   './js/image-utils.js',
   './js/api.js',
+  './js/share.js',
   './js/app.js',
   './assets/icon.svg',
   './assets/icon-192.png',

@@ -9,6 +9,12 @@ import {
 import { loadState, saveState, getActiveProviderConfig } from './storage.js';
 import { compressImageFile } from './image-utils.js';
 import { translateText, translateImage, testConnection } from './api.js';
+import {
+  LINE_SHARE_BASE_URL,
+  MAX_LINE_SHARE_URL_LEN,
+  openLineHome,
+  openLineShareUrl,
+} from './share.js';
 
 const state = loadState();
 
@@ -279,9 +285,6 @@ async function copyToClipboard(text) {
   }
 }
 
-const LINE_SHARE_BASE_URL = 'https://line.me/R/share?text=';
-const MAX_LINE_SHARE_URL_LEN = 2000;
-
 function buildTextSharePayload() {
   if (!currentTextResult?.translatedText) return '';
   const parts = [currentTextResult.translatedText];
@@ -293,14 +296,6 @@ function buildTextSharePayload() {
     parts.push('', `原文：${sourceText}`);
   }
   return parts.join('\n');
-}
-
-function openLineShareUrl(text) {
-  const shareUrl = `${LINE_SHARE_BASE_URL}${encodeURIComponent(text)}`;
-  const popup = window.open(shareUrl, '_blank', 'noopener,noreferrer');
-  if (!popup) {
-    window.location.href = shareUrl;
-  }
 }
 
 function splitTextForLineShare(text) {
@@ -1091,8 +1086,7 @@ function bindEvents() {
   els.longShareCopyBtn.addEventListener('click', () => {
     if (!pendingLongShareText) return;
     copyToClipboard(pendingLongShareText);
-    const lineHome = window.open('https://line.me/R/', '_blank', 'noopener,noreferrer');
-    if (!lineHome) {
+    if (!openLineHome()) {
       showToast('已複製完整譯文，請開啟 LINE 貼上給好友');
     }
   });
