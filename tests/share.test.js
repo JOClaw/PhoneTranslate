@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   LINE_HOME_URL,
   LINE_SHARE_BASE_URL,
+  buildTextSharePayload,
   openLineHome,
   openLineShareUrl,
 } from '../js/share.js';
@@ -71,5 +72,46 @@ describe('C1: LINE share popup handling', () => {
     const opened = openLineHome(win);
 
     assert.equal(opened, false);
+  });
+});
+
+describe('m1: buildTextSharePayload uses saved sourceText from translation result', () => {
+  it('uses result.sourceText rather than any live external textarea content', () => {
+    const result = {
+      sourceText: '請給我一杯冰水',
+      translatedText: 'お冷やを一杯ください',
+      pronunciation: 'Ohiya o ippai kudasai',
+    };
+
+    const payload = buildTextSharePayload(result);
+
+    assert.equal(
+      payload,
+      'お冷やを一杯ください\n（讀音：Ohiya o ippai kudasai）\n\n原文：請給我一杯冰水'
+    );
+  });
+
+  it('omits pronunciation and trims sourceText when formatting payload', () => {
+    const payload = buildTextSharePayload({
+      sourceText: '  謝謝  ',
+      translatedText: 'ありがとうございます',
+      pronunciation: '',
+    });
+
+    assert.equal(payload, 'ありがとうございます\n\n原文：謝謝');
+  });
+
+  it('omits original text section when sourceText is empty or missing', () => {
+    const payload = buildTextSharePayload({
+      translatedText: 'Hello',
+      pronunciation: '',
+    });
+
+    assert.equal(payload, 'Hello');
+  });
+
+  it('returns empty string when result or translatedText is missing', () => {
+    assert.equal(buildTextSharePayload(null), '');
+    assert.equal(buildTextSharePayload({ sourceText: '你好', translatedText: '' }), '');
   });
 });

@@ -12,6 +12,7 @@ import { translateText, translateImage, testConnection } from './api.js';
 import {
   LINE_SHARE_BASE_URL,
   MAX_LINE_SHARE_URL_LEN,
+  buildTextSharePayload,
   openLineHome,
   openLineShareUrl,
 } from './share.js';
@@ -291,19 +292,6 @@ async function copyToClipboard(text) {
   }
 }
 
-function buildTextSharePayload() {
-  if (!currentTextResult?.translatedText) return '';
-  const parts = [currentTextResult.translatedText];
-  if (currentTextResult.pronunciation) {
-    parts.push(`（讀音：${currentTextResult.pronunciation}）`);
-  }
-  const sourceText = els.sourceTextarea.value.trim();
-  if (sourceText) {
-    parts.push('', `原文：${sourceText}`);
-  }
-  return parts.join('\n');
-}
-
 function splitTextForLineShare(text) {
   // Reserve ~45 encoded chars for prefix like "（12/12）\n"
   const maxEncodedChunk = MAX_LINE_SHARE_URL_LEN - LINE_SHARE_BASE_URL.length - 45;
@@ -514,7 +502,7 @@ async function handleTranslateText() {
       targetLang: target,
       config,
     });
-    renderTextResult(result, target);
+    renderTextResult({ ...result, sourceText: text }, target);
   } catch (err) {
     els.textErrorBox.textContent = err.message || '翻譯失敗，請稍後再試。';
     els.textErrorBox.hidden = false;
@@ -528,7 +516,10 @@ function loadTextDemo() {
   setCurrentLangPair(DEMO_TEXT_SAMPLE.sourceLang, DEMO_TEXT_SAMPLE.targetLang);
   els.sourceTextarea.value = DEMO_TEXT_SAMPLE.input;
   updateCharCount();
-  renderTextResult(DEMO_TEXT_SAMPLE.result, DEMO_TEXT_SAMPLE.targetLang);
+  renderTextResult(
+    { ...DEMO_TEXT_SAMPLE.result, sourceText: DEMO_TEXT_SAMPLE.input },
+    DEMO_TEXT_SAMPLE.targetLang
+  );
   showToast('已載入文字翻譯範例');
 }
 
@@ -961,7 +952,7 @@ function bindEvents() {
 
   els.translateTextBtn.addEventListener('click', handleTranslateText);
   els.copyTextBtn.addEventListener('click', () => copyToClipboard(currentTextResult?.translatedText || ''));
-  els.shareTextLineBtn.addEventListener('click', () => shareToLine(buildTextSharePayload()));
+  els.shareTextLineBtn.addEventListener('click', () => shareToLine(buildTextSharePayload(currentTextResult)));
   els.showLargeTextBtn.addEventListener('click', () => {
     if (!currentTextResult?.translatedText) return;
     const { target } = getCurrentLangPair();
