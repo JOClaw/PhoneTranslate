@@ -15,6 +15,11 @@ import {
   openLineHome,
   openLineShareUrl,
 } from './share.js';
+import {
+  commitSettingsDraft,
+  createSettingsDraft,
+  switchDraftProvider,
+} from './settings-draft.js';
 
 const state = loadState();
 
@@ -24,7 +29,7 @@ let currentImageResult = null;
 let showRawImageText = false;
 let isTextBusy = false;
 let isImageBusy = false;
-let draftProvider = state.provider;
+let settingsDraft = null;
 let toastTimer = null;
 let pendingLongShareText = '';
 
@@ -743,20 +748,21 @@ function loadMenuDemo() {
    ========================================================================== */
 
 function openSettingsModal() {
-  draftProvider = state.provider;
+  settingsDraft = createSettingsDraft(state);
   els.testStatusBox.hidden = true;
-  renderSettingsFields(draftProvider);
+  renderSettingsFields(settingsDraft.provider);
   renderThemePills();
   els.settingsBackdrop.hidden = false;
 }
 
 function closeSettingsModal() {
+  settingsDraft = null;
   els.settingsBackdrop.hidden = true;
 }
 
 function renderSettingsFields(providerId) {
   const meta = PROVIDERS[providerId];
-  const saved = state.providers[providerId] || {};
+  const saved = settingsDraft?.providers?.[providerId] || state.providers[providerId] || {};
 
   els.chooseGeminiBtn.classList.toggle('selected', providerId === 'gemini');
   els.chooseOpenAIBtn.classList.toggle('selected', providerId === 'openai');
@@ -798,7 +804,8 @@ function renderSettingsFields(providerId) {
 }
 
 function collectDraftProviderConfig() {
-  const meta = PROVIDERS[draftProvider];
+  const activeDraftProvider = settingsDraft?.provider || state.provider;
+  const meta = PROVIDERS[activeDraftProvider];
   const selectedModel =
     els.modelSelect.value === '__custom__'
       ? els.customModelInput.value.trim() || meta.defaultModel
@@ -812,8 +819,7 @@ function collectDraftProviderConfig() {
 }
 
 function persistDraftIntoState() {
-  state.provider = draftProvider;
-  state.providers[draftProvider] = collectDraftProviderConfig();
+  commitSettingsDraft(state, settingsDraft, collectDraftProviderConfig());
   saveState(state);
   renderProviderStatus();
 }
@@ -826,10 +832,11 @@ function renderThemePills() {
 }
 
 async function handleTestConnection() {
+  const activeDraftProvider = settingsDraft?.provider || state.provider;
   const draft = collectDraftProviderConfig();
-  const meta = PROVIDERS[draftProvider];
+  const meta = PROVIDERS[activeDraftProvider];
   const config = {
-    provider: draftProvider,
+    provider: activeDraftProvider,
     name: meta.name,
     apiKey: draft.apiKey,
     model: draft.model,
@@ -1027,17 +1034,15 @@ function bindEvents() {
   });
 
   els.chooseGeminiBtn.addEventListener('click', () => {
-    state.providers[draftProvider] = collectDraftProviderConfig();
-    draftProvider = 'gemini';
+    switchDraftProvider(settingsDraft, 'gemini', collectDraftProviderConfig());
     els.testStatusBox.hidden = true;
-    renderSettingsFields(draftProvider);
+    renderSettingsFields('gemini');
   });
 
   els.chooseOpenAIBtn.addEventListener('click', () => {
-    state.providers[draftProvider] = collectDraftProviderConfig();
-    draftProvider = 'openai';
+    switchDraftProvider(settingsDraft, 'openai', collectDraftProviderConfig());
     els.testStatusBox.hidden = true;
-    renderSettingsFields(draftProvider);
+    renderSettingsFields('openai');
   });
 
   els.toggleKeyVisibilityBtn.addEventListener('click', () => {

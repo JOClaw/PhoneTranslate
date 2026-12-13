@@ -9,6 +9,7 @@ const APP_SHELL = [
   './js/image-utils.js',
   './js/api.js',
   './js/share.js',
+  './js/settings-draft.js',
   './js/app.js',
   './assets/icon.svg',
   './assets/icon-192.png',
