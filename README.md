@@ -32,3 +32,34 @@ python3 -m http.server 8080
 ```
 
 接著開啟 `http://localhost:8080` 即可預覽。
+
+## 執行測試
+
+本專案使用 Node.js 內建的測試執行器（`node:test`），沒有任何第三方套件，**不需要執行 `npm install`**。
+
+- **環境需求**：Node.js 20 以上（使用穩定的 `node:test` 測試執行器，以及內建的 `AbortSignal`、`DOMException`、`Response`、`structuredClone` 等 Web API）。
+
+執行全部測試（以下兩種指令皆可）：
+
+```bash
+node --test
+# 或
+npm test
+```
+
+執行單一測試檔範例：
+
+```bash
+node --test tests/api.test.js
+```
+
+各測試檔涵蓋範圍：
+
+- `tests/api.test.js`：Gemini 以 Header 傳送 API Key、請求逾時中止、回應截斷偵測、非 JSON 200 回應處理、OpenAI 400 參數降級重試與重複行摺疊。
+- `tests/image-translator.test.js`：圖片翻譯競態條件保護（切換圖片時捨棄過期結果與錯誤、防止重複觸發與取消進行中請求）。
+- `tests/image-utils.test.js`：圖片一律經 Canvas 重編碼以移除 EXIF 與縮放尺寸，並以 `URL.createObjectURL` 解碼與釋放資源。
+- `tests/settings-draft.test.js`：設定視窗切換供應商時的草稿隔離、儲存提交，以及測試連線前的空白 API Key 檢查。
+- `tests/share.test.js`：LINE 分享開新分頁與彈窗封鎖降級處理，以及依翻譯結果組裝分享文字。
+- `tests/sw.test.js`：Service Worker 離線快取與降級回應（導覽頁回退 `index.html`、快取未命中回傳 503、略過非 GET 與跨來源請求）。
+
+> 注意：自動化測試僅涵蓋不依賴 DOM 的邏輯，畫面行為與互動仍需在 iPhone Safari 實機確認。
