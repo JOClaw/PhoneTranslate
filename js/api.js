@@ -237,6 +237,7 @@ function formatHttpError(status, bodyText, providerName) {
 
 const TEXT_TIMEOUT_MS = 60_000;
 const IMAGE_TIMEOUT_MS = 120_000;
+const TRUNCATED_OUTPUT_ERROR = '內容過長被截斷，請改用純文字模式或裁切圖片後重試。';
 
 async function fetchWithTimeout(url, options, timeoutMs, providerName) {
   const controller = new AbortController();
@@ -311,10 +312,14 @@ async function callGemini({ config, prompt, image, schema, timeoutMs }) {
   }
 
   const data = JSON.parse(text);
-  const output = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+  const candidate = data?.candidates?.[0];
+  const finishReason = candidate?.finishReason;
+  if (finishReason === 'MAX_TOKENS') {
+    throw new Error(TRUNCATED_OUTPUT_ERROR);
+  }
+  const output = candidate?.content?.parts?.map((p) => p.text || '').join('') || '';
   if (!output) {
-    const reason = data?.candidates?.[0]?.finishReason;
-    throw new Error(reason ? `Gemini 未回傳譯文（原因：${reason}）` : 'Gemini 未回傳譯文，請重試。');
+    throw new Error(finishReason ? `Gemini 未回傳譯文（原因：${finishReason}）` : 'Gemini 未回傳譯文，請重試。');
   }
   return output;
 }
@@ -398,7 +403,11 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
   }
 
   const data = JSON.parse(text);
-  const output = data?.choices?.[0]?.message?.content || '';
+  const choice = data?.choices?.[0];
+  if (choice?.finish_reason === 'length') {
+    throw new Error(TRUNCATED_OUTPUT_ERROR);
+  }
+  const output = choice?.message?.content || '';
   if (!output) {
     throw new Error('OpenAI 未回傳譯文，請重試。');
   }

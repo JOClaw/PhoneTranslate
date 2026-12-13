@@ -255,3 +255,108 @@ describe('M4: fetch timeouts for text and image requests', () => {
     );
   });
 });
+
+describe('M5: detect truncated LLM responses', () => {
+  it('reports truncation for Gemini finishReason MAX_TOKENS even with partial output', async () => {
+    globalThis.fetch = async () =>
+      makeJsonResponse({
+        candidates: [
+          {
+            finishReason: 'MAX_TOKENS',
+            content: {
+              parts: [{ text: '{"detectedLanguage":"日文","translatedText":"半截內容' }],
+            },
+          },
+        ],
+      });
+
+    await assert.rejects(
+      () =>
+        translateText({
+          text: '長文本',
+          sourceLang: 'ja',
+          targetLang: 'zh-TW',
+          config: GEMINI_CONFIG,
+        }),
+      /內容過長被截斷，請改用純文字模式或裁切圖片/
+    );
+  });
+
+  it('reports truncation for Gemini finishReason MAX_TOKENS with empty output', async () => {
+    globalThis.fetch = async () =>
+      makeJsonResponse({
+        candidates: [
+          {
+            finishReason: 'MAX_TOKENS',
+            content: { parts: [] },
+          },
+        ],
+      });
+
+    await assert.rejects(
+      () =>
+        translateImage({
+          image: SAMPLE_IMAGE,
+          sourceLang: 'ja',
+          targetLang: 'zh-TW',
+          structured: true,
+          config: GEMINI_CONFIG,
+        }),
+      /內容過長被截斷，請改用純文字模式或裁切圖片/
+    );
+  });
+
+  it('reports truncation for OpenAI finish_reason length even with partial output', async () => {
+    globalThis.fetch = async () =>
+      makeJsonResponse({
+        choices: [
+          {
+            finish_reason: 'length',
+            message: {
+              content: JSON.stringify({
+                detectedLanguage: '日文',
+                translatedText: '部分輸出',
+                pronunciation: '',
+                notes: '',
+              }),
+            },
+          },
+        ],
+      });
+
+    await assert.rejects(
+      () =>
+        translateText({
+          text: '長文本',
+          sourceLang: 'ja',
+          targetLang: 'zh-TW',
+          config: OPENAI_CONFIG,
+        }),
+      /內容過長被截斷，請改用純文字模式或裁切圖片/
+    );
+  });
+
+  it('reports truncation for OpenAI finish_reason length with empty output', async () => {
+    globalThis.fetch = async () =>
+      makeJsonResponse({
+        choices: [
+          {
+            finish_reason: 'length',
+            message: { content: '' },
+          },
+        ],
+      });
+
+    await assert.rejects(
+      () =>
+        translateImage({
+          image: SAMPLE_IMAGE,
+          sourceLang: 'ja',
+          targetLang: 'zh-TW',
+          structured: true,
+          config: OPENAI_CONFIG,
+        }),
+      /內容過長被截斷，請改用純文字模式或裁切圖片/
+    );
+  });
+});
