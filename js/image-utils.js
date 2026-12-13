@@ -1,31 +1,13 @@
 /**
- * Compresses and resizes an uploaded photo (e.g. iPhone camera image)
- * so it uploads rapidly on mobile networks while preserving crisp text legibility.
+ * Compresses, resizes, and re-encodes an uploaded photo (e.g. iPhone camera image)
+ * via canvas so it uploads rapidly on mobile networks and strips EXIF/GPS metadata.
  */
 export async function compressImageFile(file, maxDimension = 1600, quality = 0.92) {
   const dataUrl = await readFileAsDataUrl(file);
   const img = await loadImage(dataUrl);
 
-  const isStandardFormat = /^image\/(jpeg|png|webp)$/i.test(file.type || '');
-  const isSmallEnough =
-    img.width <= maxDimension &&
-    img.height <= maxDimension &&
-    file.size <= 800 * 1024;
-
-  // Preserve original sharp pixels when image is already compact
-  if (isStandardFormat && isSmallEnough) {
-    const base64 = dataUrl.split(',')[1];
-    return {
-      base64,
-      mimeType: file.type,
-      dataUrl,
-      width: img.width,
-      height: img.height,
-      sizeKB: Math.max(1, Math.round(file.size / 1024)),
-    };
-  }
-
-  let { width, height } = img;
+  let width = img.naturalWidth || img.width;
+  let height = img.naturalHeight || img.height;
   if (width > maxDimension || height > maxDimension) {
     const ratio = Math.min(maxDimension / width, maxDimension / height);
     width = Math.round(width * ratio);
