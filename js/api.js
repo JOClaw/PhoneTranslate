@@ -235,7 +235,32 @@ function formatHttpError(status, bodyText, providerName) {
   return `${providerName} API 錯誤（HTTP ${status}）${detail ? '：' + detail : ''}`;
 }
 
-async function callGemini({ config, prompt, image, schema }) {
+const TEXT_TIMEOUT_MS = 60_000;
+const IMAGE_TIMEOUT_MS = 120_000;
+
+async function fetchWithTimeout(url, options, timeoutMs, providerName) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new DOMException('Request timed out', 'TimeoutError'));
+  }, timeoutMs);
+
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const text = await res.text();
+    return { res, text };
+  } catch (err) {
+    if (timedOut || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      throw new Error(`${providerName} API 連線逾時，請檢查網路狀況後重試。`);
+    }
+    throw new Error(`無法連線至 ${providerName} API，請檢查網路連線。`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGemini({ config, prompt, image, schema, timeoutMs }) {
   const endpoint = `${config.baseUrl}/models/${encodeURIComponent(config.model)}:generateContent`;
   const parts = [{ text: prompt }];
 
@@ -257,23 +282,22 @@ async function callGemini({ config, prompt, image, schema }) {
     },
   });
 
-  const send = async (body) => {
-    let res;
-    try {
-      res = await fetch(endpoint, {
+  const effectiveTimeoutMs = timeoutMs ?? (image ? IMAGE_TIMEOUT_MS : TEXT_TIMEOUT_MS);
+
+  const send = (body) =>
+    fetchWithTimeout(
+      endpoint,
+      {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': config.apiKey,
         },
         body: JSON.stringify(body),
-      });
-    } catch {
-      throw new Error('無法連線至 Google Gemini API，請檢查網路連線。');
-    }
-    const text = await res.text();
-    return { res, text };
-  };
+      },
+      effectiveTimeoutMs,
+      'Google Gemini'
+    );
 
   let { res, text } = await send(buildBody(true));
 
@@ -295,7 +319,7 @@ async function callGemini({ config, prompt, image, schema }) {
   return output;
 }
 
-async function callOpenAI({ config, prompt, image, schema, schemaName = 'translation_result' }) {
+async function callOpenAI({ config, prompt, image, schema, schemaName = 'translation_result', timeoutMs }) {
   const endpoint = `${config.baseUrl}/chat/completions`;
   const userContent = image
     ? [
@@ -335,23 +359,22 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
         : { type: 'json_object' },
   });
 
-  const send = async (body) => {
-    let res;
-    try {
-      res = await fetch(endpoint, {
+  const effectiveTimeoutMs = timeoutMs ?? (image ? IMAGE_TIMEOUT_MS : TEXT_TIMEOUT_MS);
+
+  const send = (body) =>
+    fetchWithTimeout(
+      endpoint,
+      {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${config.apiKey}`,
         },
         body: JSON.stringify(body),
-      });
-    } catch {
-      throw new Error('無法連線至 OpenAI API，請檢查網路連線。');
-    }
-    const text = await res.text();
-    return { res, text };
-  };
+      },
+      effectiveTimeoutMs,
+      'OpenAI'
+    );
 
   let useStrictSchema = Boolean(schema);
   let useSamplingParams = true;
@@ -382,14 +405,14 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
   return output;
 }
 
-async function runModel({ config, prompt, image = null, schema = null, schemaName = 'translation_result' }) {
+async function runModel({ config, prompt, image = null, schema = null, schemaName = 'translation_result', timeoutMs }) {
   if (!config.apiKey) {
     throw new Error('尚未設定 API Key，請先點擊右上角「設定」填入 Gemini 或 OpenAI API Key。');
   }
   if (config.provider === 'openai') {
-    return callOpenAI({ config, prompt, image, schema, schemaName });
+    return callOpenAI({ config, prompt, image, schema, schemaName, timeoutMs });
   }
-  return callGemini({ config, prompt, image, schema });
+  return callGemini({ config, prompt, image, schema, timeoutMs });
 }
 
 /**
@@ -489,7 +512,7 @@ function normalizeImageResult(parsed, fallbackLang, structured) {
   };
 }
 
-export async function translateText({ text, sourceLang, targetLang, config }) {
+export async function translateText({ text, sourceLang, targetLang, config, timeoutMs }) {
   const src = getLanguageByCode(sourceLang);
   const tgt = getLanguageByCode(targetLang);
 
@@ -513,6 +536,7 @@ export async function translateText({ text, sourceLang, targetLang, config }) {
     prompt,
     schema: TEXT_RESULT_SCHEMA,
     schemaName: 'text_translation_result',
+    timeoutMs,
   });
   const parsed = parseJsonResponse(raw);
 
@@ -524,7 +548,7 @@ export async function translateText({ text, sourceLang, targetLang, config }) {
   };
 }
 
-export async function translateImage({ image, sourceLang, targetLang, structured, config }) {
+export async function translateImage({ image, sourceLang, targetLang, structured, config, timeoutMs }) {
   const src = getLanguageByCode(sourceLang);
   const tgt = getLanguageByCode(targetLang);
 
@@ -564,6 +588,7 @@ export async function translateImage({ image, sourceLang, targetLang, structured
     image,
     schema: structured ? IMAGE_STRUCTURED_SCHEMA : IMAGE_PLAIN_SCHEMA,
     schemaName: structured ? 'image_structured_translation' : 'image_plain_translation',
+    timeoutMs,
   });
   const parsed = parseJsonResponse(raw);
 

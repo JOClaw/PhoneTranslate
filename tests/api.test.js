@@ -1,8 +1,9 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { testConnection, translateText } from '../js/api.js';
+import { testConnection, translateImage, translateText } from '../js/api.js';
 
 const originalFetch = globalThis.fetch;
+const originalSetTimeout = globalThis.setTimeout;
 
 const GEMINI_CONFIG = {
   provider: 'gemini',
@@ -10,6 +11,19 @@ const GEMINI_CONFIG = {
   apiKey: 'AIza-secret-test-key',
   model: 'gemini-3.7-flash',
   baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+};
+
+const OPENAI_CONFIG = {
+  provider: 'openai',
+  name: 'OpenAI',
+  apiKey: 'sk-secret-test-key',
+  model: 'gpt-4.1-mini',
+  baseUrl: 'https://api.openai.com/v1',
+};
+
+const SAMPLE_IMAGE = {
+  mimeType: 'image/jpeg',
+  base64: 'AAAA',
 };
 
 function makeJsonResponse(body, status = 200) {
@@ -25,6 +39,7 @@ function makeJsonResponse(body, status = 200) {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  globalThis.setTimeout = originalSetTimeout;
 });
 
 describe('M2: Gemini API key sent in header instead of URL query', () => {
@@ -99,5 +114,144 @@ describe('M2: Gemini API key sent in header instead of URL query', () => {
       assert.equal(call.url.includes('key='), false);
       assert.equal(call.options.headers['x-goog-api-key'], GEMINI_CONFIG.apiKey);
     }
+  });
+});
+
+describe('M4: fetch timeouts for text and image requests', () => {
+  it('passes an AbortSignal and uses 60s timeout for text and 120s timeout for image requests', async () => {
+    const observedTimeouts = [];
+    const observedSignals = [];
+
+    globalThis.setTimeout = (fn, delay, ...args) => {
+      observedTimeouts.push(delay);
+      return originalSetTimeout(fn, delay, ...args);
+    };
+
+    globalThis.fetch = async (url, options) => {
+      observedSignals.push(options?.signal);
+      if (url.includes('generativelanguage')) {
+        return makeJsonResponse({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      detectedLanguage: '繁體中文',
+                      translatedText: 'Hello',
+                      pronunciation: '',
+                      notes: '',
+                      sceneType: '餐廳菜單',
+                      summary: '',
+                      sections: [],
+                      fullText: 'Hello',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      }
+      return makeJsonResponse({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                detectedLanguage: '繁體中文',
+                translatedText: 'Hello',
+                pronunciation: '',
+                notes: '',
+                sceneType: '餐廳菜單',
+                summary: '',
+                sections: [],
+                fullText: 'Hello',
+              }),
+            },
+          },
+        ],
+      });
+    };
+
+    await translateText({ text: '你好', sourceLang: 'zh-TW', targetLang: 'en', config: GEMINI_CONFIG });
+    await translateImage({ image: SAMPLE_IMAGE, sourceLang: 'ja', targetLang: 'zh-TW', structured: true, config: GEMINI_CONFIG });
+    await translateText({ text: '你好', sourceLang: 'zh-TW', targetLang: 'en', config: OPENAI_CONFIG });
+    await translateImage({ image: SAMPLE_IMAGE, sourceLang: 'ja', targetLang: 'zh-TW', structured: true, config: OPENAI_CONFIG });
+
+    assert.equal(observedSignals.length, 4);
+    for (const signal of observedSignals) {
+      assert.ok(signal instanceof AbortSignal, 'fetch must receive an AbortSignal');
+    }
+    assert.deepEqual(observedTimeouts, [60_000, 120_000, 60_000, 120_000]);
+  });
+
+  it('aborts hanging Gemini request and throws Traditional Chinese timeout error', async () => {
+    globalThis.fetch = (_url, options) => {
+      if (!options?.signal) {
+        return Promise.reject(new Error('Missing AbortSignal in fetch call'));
+      }
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => {
+          reject(options.signal.reason || new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    };
+
+    await assert.rejects(
+      () =>
+        translateText({
+          text: '你好',
+          sourceLang: 'zh-TW',
+          targetLang: 'en',
+          config: GEMINI_CONFIG,
+          timeoutMs: 25,
+        }),
+      /Google Gemini API 連線逾時/
+    );
+  });
+
+  it('aborts hanging OpenAI request and throws Traditional Chinese timeout error', async () => {
+    globalThis.fetch = (_url, options) => {
+      if (!options?.signal) {
+        return Promise.reject(new Error('Missing AbortSignal in fetch call'));
+      }
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => {
+          reject(options.signal.reason || new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    };
+
+    await assert.rejects(
+      () =>
+        translateImage({
+          image: SAMPLE_IMAGE,
+          sourceLang: 'ja',
+          targetLang: 'zh-TW',
+          structured: true,
+          config: OPENAI_CONFIG,
+          timeoutMs: 25,
+        }),
+      /OpenAI API 連線逾時/
+    );
+  });
+
+  it('preserves network error message when fetch fails for non-timeout reasons', async () => {
+    globalThis.fetch = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+
+    await assert.rejects(
+      () =>
+        translateText({
+          text: '你好',
+          sourceLang: 'zh-TW',
+          targetLang: 'en',
+          config: GEMINI_CONFIG,
+        }),
+      /無法連線至 Google Gemini API/
+    );
   });
 });
