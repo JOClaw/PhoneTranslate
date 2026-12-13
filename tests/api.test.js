@@ -360,3 +360,45 @@ describe('M5: detect truncated LLM responses', () => {
     );
   });
 });
+
+describe('M6: handle non-JSON 200 API responses gracefully', () => {
+  it('turns HTML 200 response from Gemini endpoint into a Traditional Chinese error', async () => {
+    globalThis.fetch = async () =>
+      makeJsonResponse('<!DOCTYPE html><html><body>Proxy Page</body></html>', 200);
+
+    await assert.rejects(
+      () =>
+        translateText({
+          text: '你好',
+          sourceLang: 'zh-TW',
+          targetLang: 'en',
+          config: GEMINI_CONFIG,
+        }),
+      (err) => {
+        assert.equal(err instanceof SyntaxError, false);
+        assert.match(err.message, /伺服器回應不是有效的 JSON.*Base URL/);
+        return true;
+      }
+    );
+  });
+
+  it('turns HTML 200 response from OpenAI endpoint into a Traditional Chinese error', async () => {
+    globalThis.fetch = async () =>
+      makeJsonResponse('<html><body>Unexpected HTML</body></html>', 200);
+
+    await assert.rejects(
+      () =>
+        translateText({
+          text: '你好',
+          sourceLang: 'zh-TW',
+          targetLang: 'en',
+          config: OPENAI_CONFIG,
+        }),
+      (err) => {
+        assert.equal(err instanceof SyntaxError, false);
+        assert.match(err.message, /伺服器回應不是有效的 JSON.*Base URL/);
+        return true;
+      }
+    );
+  });
+});

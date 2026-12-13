@@ -239,6 +239,14 @@ const TEXT_TIMEOUT_MS = 60_000;
 const IMAGE_TIMEOUT_MS = 120_000;
 const TRUNCATED_OUTPUT_ERROR = '內容過長被截斷，請改用純文字模式或裁切圖片後重試。';
 
+function parseApiResponseJson(text, providerName) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${providerName} 伺服器回應不是有效的 JSON，請確認 Base URL 設定是否正確。`);
+  }
+}
+
 async function fetchWithTimeout(url, options, timeoutMs, providerName) {
   const controller = new AbortController();
   let timedOut = false;
@@ -311,7 +319,7 @@ async function callGemini({ config, prompt, image, schema, timeoutMs }) {
     throw new Error(formatHttpError(res.status, text, 'Google Gemini'));
   }
 
-  const data = JSON.parse(text);
+  const data = parseApiResponseJson(text, 'Google Gemini');
   const candidate = data?.candidates?.[0];
   const finishReason = candidate?.finishReason;
   if (finishReason === 'MAX_TOKENS') {
@@ -402,7 +410,7 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
     throw new Error(formatHttpError(res.status, text, 'OpenAI'));
   }
 
-  const data = JSON.parse(text);
+  const data = parseApiResponseJson(text, 'OpenAI');
   const choice = data?.choices?.[0];
   if (choice?.finish_reason === 'length') {
     throw new Error(TRUNCATED_OUTPUT_ERROR);
