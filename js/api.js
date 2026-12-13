@@ -391,19 +391,29 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
 
   let useStrictSchema = Boolean(schema);
   let useSamplingParams = true;
+  const maxAttempts = 3;
 
-  let { res, text } = await send(buildBody({ useStrictSchema, useSamplingParams }));
+  let res;
+  let text;
 
-  // Auto-retry if a newer reasoning/GPT-5 model rejects temperature or frequency_penalty
-  if (!res.ok && res.status === 400 && /temperature|frequency_penalty/i.test(text)) {
-    useSamplingParams = false;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     ({ res, text } = await send(buildBody({ useStrictSchema, useSamplingParams })));
-  }
 
-  // Auto-retry if a custom proxy/model rejects json_schema
-  if (!res.ok && res.status === 400 && useStrictSchema && /json_schema|response_format/i.test(text)) {
-    useStrictSchema = false;
-    ({ res, text } = await send(buildBody({ useStrictSchema, useSamplingParams })));
+    if (res.ok || res.status !== 400) break;
+
+    let changed = false;
+    // Auto-retry if a newer reasoning/GPT-5 model rejects temperature or frequency_penalty
+    if (useSamplingParams && /temperature|frequency_penalty/i.test(text)) {
+      useSamplingParams = false;
+      changed = true;
+    }
+    // Auto-retry if a custom proxy/model rejects json_schema
+    if (useStrictSchema && /json_schema|response_format/i.test(text)) {
+      useStrictSchema = false;
+      changed = true;
+    }
+
+    if (!changed) break;
   }
 
   if (!res.ok) {

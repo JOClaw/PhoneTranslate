@@ -402,3 +402,111 @@ describe('M6: handle non-JSON 200 API responses gracefully', () => {
     );
   });
 });
+
+describe('m2: OpenAI 400 parameter fallback retry loop', () => {
+  it('retries across json_schema rejection followed by temperature rejection (up to 3 attempts)', async () => {
+    const requestBodies = [];
+    globalThis.fetch = async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requestBodies.push(body);
+
+      if (requestBodies.length === 1) {
+        return makeJsonResponse(
+          { error: { message: 'Unsupported response_format type: json_schema' } },
+          400
+        );
+      }
+      if (requestBodies.length === 2) {
+        return makeJsonResponse(
+          { error: { message: 'Unsupported parameter: temperature is not supported for this model' } },
+          400
+        );
+      }
+      return makeJsonResponse({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                detectedLanguage: '繁體中文',
+                translatedText: 'Hello',
+                pronunciation: '',
+                notes: '',
+              }),
+            },
+          },
+        ],
+      });
+    };
+
+    const result = await translateText({
+      text: '你好',
+      sourceLang: 'zh-TW',
+      targetLang: 'en',
+      config: OPENAI_CONFIG,
+    });
+
+    assert.equal(result.translatedText, 'Hello');
+    assert.equal(requestBodies.length, 3);
+    assert.equal(requestBodies[0].response_format.type, 'json_schema');
+    assert.equal(requestBodies[0].temperature, 0.15);
+    assert.equal(requestBodies[1].response_format.type, 'json_object');
+    assert.equal(requestBodies[1].temperature, 0.15);
+    assert.equal(requestBodies[2].response_format.type, 'json_object');
+    assert.equal('temperature' in requestBodies[2], false);
+    assert.equal('frequency_penalty' in requestBodies[2], false);
+  });
+
+  it('retries across temperature rejection followed by json_schema rejection', async () => {
+    const requestBodies = [];
+    globalThis.fetch = async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requestBodies.push(body);
+
+      if (requestBodies.length === 1) {
+        return makeJsonResponse(
+          { error: { message: 'Unsupported parameter: frequency_penalty' } },
+          400
+        );
+      }
+      if (requestBodies.length === 2) {
+        return makeJsonResponse(
+          { error: { message: 'Invalid json_schema in response_format' } },
+          400
+        );
+      }
+      return makeJsonResponse({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: JSON.stringify({ ok: true }) },
+          },
+        ],
+      });
+    };
+
+    const res = await testConnection(OPENAI_CONFIG);
+
+    assert.equal(res.ok, true);
+    assert.equal(requestBodies.length, 3);
+    assert.equal('temperature' in requestBodies[1], false);
+    assert.equal(requestBodies[1].response_format.type, 'json_schema');
+    assert.equal('temperature' in requestBodies[2], false);
+    assert.equal(requestBodies[2].response_format.type, 'json_object');
+  });
+
+  it('stops retrying when no more fallback options can be disabled', async () => {
+    let attempts = 0;
+    globalThis.fetch = async () => {
+      attempts += 1;
+      return makeJsonResponse(
+        { error: { message: 'response_format is not supported at all' } },
+        400
+      );
+    };
+
+    await assert.rejects(() => testConnection(OPENAI_CONFIG), /OpenAI API 錯誤（HTTP 400）/);
+    // Attempt 1 disables json_schema; attempt 2 still fails with response_format, nothing left to disable
+    assert.equal(attempts, 2);
+  });
+});
