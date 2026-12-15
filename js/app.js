@@ -26,7 +26,9 @@ import {
 import {
   commitSettingsDraft,
   createSettingsDraft,
+  shouldAutoDetectModels,
   switchDraftProvider,
+  updateDraftProviderConfig,
   validateConnectionTestDraft,
   validateModelDetectDraft,
 } from './settings-draft.js';
@@ -43,7 +45,6 @@ const imageTranslationRunner = createImageTranslationRunner();
 let settingsDraft = null;
 let modelDetectRequestId = 0;
 let modelDetectAbortController = null;
-let lastDetectedSignature = { gemini: '', openai: '' };
 let lastDetectEmpty = { gemini: false, openai: false };
 let toastTimer = null;
 let pendingLongShareText = '';
@@ -817,7 +818,10 @@ function renderModelDetail(modelMeta) {
   els.modelDetailBox.hidden = false;
 }
 
-function renderModelPicker(providerId, { preserveStatus = false } = {}) {
+function renderModelPicker(
+  providerId,
+  { preserveStatus = false, isCustomSelected = false, customInputValue = '' } = {}
+) {
   const saved = settingsDraft?.providers?.[providerId] || state.providers[providerId] || {};
   const cachedModels = Array.isArray(saved.cachedModels) ? saved.cachedModels : [];
   const pickerState = buildModelSelectState({
@@ -825,6 +829,8 @@ function renderModelPicker(providerId, { preserveStatus = false } = {}) {
     models: cachedModels,
     selectedModel: saved.model || '',
     emptyReason: lastDetectEmpty[providerId] ? 'empty' : '',
+    isCustomSelected,
+    customInputValue,
   });
 
   els.modelSelect.innerHTML = '';
@@ -837,16 +843,18 @@ function renderModelPicker(providerId, { preserveStatus = false } = {}) {
 
   els.modelSelect.value = pickerState.selectedValue;
   els.customModelInput.hidden = !pickerState.showCustomInput;
-  els.customModelInput.value = pickerState.customInputValue;
+  if (els.customModelInput.value !== pickerState.customInputValue) {
+    els.customModelInput.value = pickerState.customInputValue;
+  }
 
   if (pickerState.detectedCount > 0) {
     els.modelCountText.textContent = `共偵測到 ${pickerState.detectedCount} 個可用模型`;
     els.modelUpdatedText.textContent = formatModelUpdatedAt(saved.modelsUpdatedAt);
   } else if (lastDetectEmpty[providerId]) {
-    els.modelCountText.textContent = '未偵測到可用於翻譯的模型（維持目前設定）';
+    els.modelCountText.textContent = '尚未偵測到可用於翻譯的模型（目前顯示內建選項）';
     els.modelUpdatedText.textContent = formatModelUpdatedAt(saved.modelsUpdatedAt);
   } else {
-    els.modelCountText.textContent = '尚未偵測可用模型（輸入 API Key 後將自動偵測）';
+    els.modelCountText.textContent = '尚未偵測可用模型（目前顯示內建選項，輸入 API Key 後將自動偵測）';
     els.modelUpdatedText.textContent = '';
   }
 
@@ -864,18 +872,6 @@ function renderModelPicker(providerId, { preserveStatus = false } = {}) {
   }
 }
 
-function maybeAutoDetectModels(providerId, { forceDefaultIfMissing = false } = {}) {
-  if (!settingsDraft || settingsDraft.provider !== providerId) return;
-  const apiKey = els.apiKeyInput.value.trim();
-  const baseUrl = els.baseUrlInput.value.trim();
-  if (!apiKey) return;
-
-  const signature = `${apiKey}\0${baseUrl}`;
-  if (lastDetectedSignature[providerId] === signature) return;
-
-  detectModelsForDraft({ trigger: 'auto', forceDefaultIfMissing });
-}
-
 async function detectModelsForDraft({ trigger = 'manual', forceDefaultIfMissing = false } = {}) {
   if (!settingsDraft) return false;
   const providerId = settingsDraft.provider;
@@ -891,11 +887,20 @@ async function detectModelsForDraft({ trigger = 'manual', forceDefaultIfMissing 
     return false;
   }
 
-  // Persist current draft text inputs before async fetch
-  settingsDraft.providers[providerId] = {
-    ...(settingsDraft.providers[providerId] || {}),
-    ...draft,
-  };
+  // Persist current draft text inputs before async fetch; if credentials changed,
+  // clear stale cachedModels/modelsUpdatedAt immediately so failed/cancelled runs
+  // never keep the previous key's model list.
+  const { invalidated } = updateDraftProviderConfig(settingsDraft, providerId, draft);
+  if (invalidated) {
+    lastDetectEmpty[providerId] = false;
+    const liveCustomSelected = els.modelSelect.value === CUSTOM_MODEL_OPTION;
+    const liveCustomValue = els.customModelInput.value;
+    renderModelPicker(providerId, {
+      preserveStatus: true,
+      isCustomSelected: liveCustomSelected,
+      customInputValue: liveCustomValue,
+    });
+  }
 
   cancelModelDetection();
   const requestId = modelDetectRequestId;
@@ -906,7 +911,6 @@ async function detectModelsForDraft({ trigger = 'manual', forceDefaultIfMissing 
   setModelStatus(`正在偵測 ${meta.name} 可用模型...`, 'info');
 
   const resolvedBaseUrl = (draft.baseUrl || meta.defaultBaseUrl).replace(/\/+$/, '');
-  const signature = `${draft.apiKey}\0${draft.baseUrl}`;
 
   try {
     const models = await listModels(
@@ -924,7 +928,8 @@ async function detectModelsForDraft({ trigger = 'manual', forceDefaultIfMissing 
     }
 
     const now = Date.now();
-    lastDetectedSignature[providerId] = signature;
+    const isCustomSelected = els.modelSelect.value === CUSTOM_MODEL_OPTION;
+    const customInputValue = els.customModelInput.value;
     const currentModel = settingsDraft.providers[providerId]?.model || draft.model || meta.defaultModel;
 
     if (models.length === 0) {
@@ -935,9 +940,15 @@ async function detectModelsForDraft({ trigger = 'manual', forceDefaultIfMissing 
         cachedModels: [],
         modelsUpdatedAt: now,
       };
-      renderModelPicker(providerId, { preserveStatus: true });
+      renderModelPicker(providerId, {
+        preserveStatus: true,
+        isCustomSelected,
+        customInputValue,
+      });
       setModelStatus(
-        `未偵測到適用於翻譯的可用模型，已維持目前設定（${currentModel}），翻譯功能仍可使用。`,
+        isCustomSelected
+          ? '未偵測到適用於翻譯的可用模型，已保留您正在輸入的自訂模型名稱。'
+          : `未偵測到適用於翻譯的可用模型，已維持目前設定（${currentModel}），翻譯功能仍可使用。`,
         'warn'
       );
       return true;
@@ -946,18 +957,29 @@ async function detectModelsForDraft({ trigger = 'manual', forceDefaultIfMissing 
     lastDetectEmpty[providerId] = false;
     const resolution = resolveModelAfterDetection(providerId, models, currentModel, {
       forceDefaultIfMissing,
+      isCustomSelected,
+      customInputValue,
     });
 
     settingsDraft.providers[providerId] = {
       ...settingsDraft.providers[providerId],
-      model: resolution.model,
+      model: resolution.isCustomSelected ? currentModel : resolution.model,
       cachedModels: models,
       modelsUpdatedAt: now,
     };
 
-    renderModelPicker(providerId, { preserveStatus: true });
+    renderModelPicker(providerId, {
+      preserveStatus: true,
+      isCustomSelected: resolution.isCustomSelected,
+      customInputValue: resolution.customInputValue,
+    });
 
-    if (resolution.missing) {
+    if (resolution.isCustomSelected) {
+      setModelStatus(
+        `已載入 ${models.length} 個可用模型，並保留您正在輸入的自訂模型名稱。`,
+        'ok'
+      );
+    } else if (resolution.missing) {
       setModelStatus(
         `已載入 ${models.length} 個可用模型；目前設定的「${resolution.model}」不在清單中，您可維持使用或改選下方可用模型（建議：${resolution.recommendedModel}）。`,
         'warn'
@@ -981,7 +1003,6 @@ async function detectModelsForDraft({ trigger = 'manual', forceDefaultIfMissing 
       return false;
     }
 
-    lastDetectedSignature[providerId] = signature;
     setModelStatus(
       `${err?.message || '偵測模型清單失敗。'}（已維持目前模型設定，仍可繼續翻譯）`,
       'err'
@@ -998,7 +1019,6 @@ async function detectModelsForDraft({ trigger = 'manual', forceDefaultIfMissing 
 function openSettingsModal() {
   cancelModelDetection();
   settingsDraft = createSettingsDraft(state);
-  lastDetectedSignature = { gemini: '', openai: '' };
   lastDetectEmpty = { gemini: false, openai: false };
   els.testStatusBox.hidden = true;
   renderSettingsFields(settingsDraft.provider);
@@ -1006,9 +1026,8 @@ function openSettingsModal() {
   els.settingsBackdrop.hidden = false;
 
   const activeProvider = settingsDraft.provider;
-  const saved = settingsDraft.providers[activeProvider] || {};
-  if ((saved.apiKey || '').trim() && (!Array.isArray(saved.cachedModels) || saved.cachedModels.length === 0)) {
-    maybeAutoDetectModels(activeProvider, { forceDefaultIfMissing: false });
+  if (shouldAutoDetectModels(settingsDraft.providers[activeProvider])) {
+    detectModelsForDraft({ trigger: 'auto', forceDefaultIfMissing: false });
   }
 }
 
@@ -1034,10 +1053,6 @@ function renderSettingsFields(providerId) {
 
   els.baseUrlInput.value = saved.baseUrl || '';
   els.baseUrlInput.placeholder = `預設：${meta.defaultBaseUrl}`;
-
-  if ((saved.apiKey || '').trim() && Array.isArray(saved.cachedModels) && saved.cachedModels.length > 0) {
-    lastDetectedSignature[providerId] = `${(saved.apiKey || '').trim()}\0${(saved.baseUrl || '').trim()}`;
-  }
 
   renderModelPicker(providerId);
 }
@@ -1289,12 +1304,8 @@ function bindEvents() {
     els.testStatusBox.hidden = true;
     renderSettingsFields(nextProvider);
 
-    const nextSaved = settingsDraft.providers[nextProvider] || {};
-    if (
-      (nextSaved.apiKey || '').trim() &&
-      (!Array.isArray(nextSaved.cachedModels) || nextSaved.cachedModels.length === 0)
-    ) {
-      maybeAutoDetectModels(nextProvider, { forceDefaultIfMissing: false });
+    if (shouldAutoDetectModels(settingsDraft.providers[nextProvider])) {
+      detectModelsForDraft({ trigger: 'auto', forceDefaultIfMissing: false });
     }
   };
 
@@ -1310,20 +1321,39 @@ function bindEvents() {
   const handleCredentialAutoDetect = () => {
     if (!settingsDraft) return;
     const providerId = settingsDraft.provider;
-    const prevSavedKey = (state.providers?.[providerId]?.apiKey || '').trim();
-    const nextKey = els.apiKeyInput.value.trim();
-    const keyChanged = nextKey !== prevSavedKey;
-    maybeAutoDetectModels(providerId, { forceDefaultIfMissing: keyChanged });
+    const liveCustomSelected = els.modelSelect.value === CUSTOM_MODEL_OPTION;
+    const liveCustomValue = els.customModelInput.value;
+    const { config, invalidated } = updateDraftProviderConfig(
+      settingsDraft,
+      providerId,
+      collectDraftProviderConfig()
+    );
+
+    if (!invalidated) return;
+
+    lastDetectEmpty[providerId] = false;
+    if (!(config.apiKey || '').trim()) {
+      cancelModelDetection();
+      renderModelPicker(providerId, {
+        isCustomSelected: liveCustomSelected,
+        customInputValue: liveCustomValue,
+      });
+      return;
+    }
+
+    renderModelPicker(providerId, {
+      preserveStatus: true,
+      isCustomSelected: liveCustomSelected,
+      customInputValue: liveCustomValue,
+    });
+    detectModelsForDraft({ trigger: 'auto', forceDefaultIfMissing: true });
   };
 
   els.apiKeyInput.addEventListener('change', handleCredentialAutoDetect);
   els.apiKeyInput.addEventListener('paste', () => {
     setTimeout(handleCredentialAutoDetect, 120);
   });
-  els.baseUrlInput.addEventListener('change', () => {
-    if (!settingsDraft) return;
-    maybeAutoDetectModels(settingsDraft.provider, { forceDefaultIfMissing: true });
-  });
+  els.baseUrlInput.addEventListener('change', handleCredentialAutoDetect);
 
   els.refreshModelsBtn.addEventListener('click', () => {
     detectModelsForDraft({ trigger: 'manual', forceDefaultIfMissing: false });

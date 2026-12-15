@@ -2,20 +2,6 @@ import { PROVIDERS } from './config.js';
 
 export const CUSTOM_MODEL_OPTION = '__custom__';
 
-const LEGACY_PRESET_MODELS = Object.freeze({
-  gemini: new Set([
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-2.5-flash',
-  ]),
-  openai: new Set([
-    'gpt-4.1-mini',
-    'gpt-5.2',
-    'gpt-5.4',
-  ]),
-});
-
 // Gemini models that list generateContent (or appear in /models) but are NOT usable
 // for PhoneTranslate's JSON text/image translation (e.g., TTS, audio/live, image-gen, robotics).
 const GEMINI_EXCLUDED_RE =
@@ -248,13 +234,11 @@ export function pickDefaultModel(provider, models, currentSelection = '') {
 }
 
 /**
- * Check whether a model ID is a built-in default/legacy preset for the provider.
+ * Check whether a model ID is a built-in default/preset for the provider.
  */
 export function isBuiltInPresetModel(provider, modelId) {
   const id = normalizeModelId(provider, modelId);
   if (!id) return false;
-  const legacySet = LEGACY_PRESET_MODELS[provider];
-  if (legacySet?.has(id)) return true;
   const meta = PROVIDERS[provider];
   if (!meta) return false;
   if (id === meta.defaultModel) return true;
@@ -263,10 +247,12 @@ export function isBuiltInPresetModel(provider, modelId) {
 
 /**
  * Decide which model should be selected after a successful model detection run:
+ * - If user is actively editing a custom model ("__custom__"): never switch away;
+ *   preserve custom mode and their in-progress text.
  * - If detected list is empty: keep existing model (or provider fallback), never lose it.
  * - If current model is in the detected list: keep it.
  * - If current model is empty, forced to default (e.g. key/baseUrl changed), or is a
- *   built-in default/legacy placeholder not in the detected list: switch to pickDefaultModel.
+ *   built-in default/preset not in the detected list: switch to pickDefaultModel.
  * - Otherwise (existing user's custom/saved model not in list): preserve current model and
  *   report missing=true alongside recommendedModel so UI can warn without losing user data.
  */
@@ -274,10 +260,23 @@ export function resolveModelAfterDetection(
   provider,
   models,
   currentSelection = '',
-  { forceDefaultIfMissing = false } = {}
+  { forceDefaultIfMissing = false, isCustomSelected = false, customInputValue = '' } = {}
 ) {
   const fallback = PROVIDERS[provider]?.defaultModel || '';
   const normalizedCurrent = normalizeModelId(provider, currentSelection);
+  const rawCustom = String(customInputValue ?? '');
+
+  if (isCustomSelected) {
+    const trimmedCustom = normalizeModelId(provider, rawCustom);
+    return {
+      model: trimmedCustom || normalizedCurrent || fallback,
+      changed: false,
+      missing: false,
+      recommendedModel: Array.isArray(models) && models.length > 0 ? pickDefaultModel(provider, models) : '',
+      isCustomSelected: true,
+      customInputValue: rawCustom,
+    };
+  }
 
   if (!Array.isArray(models) || models.length === 0) {
     return {
@@ -285,6 +284,8 @@ export function resolveModelAfterDetection(
       changed: false,
       missing: false,
       recommendedModel: '',
+      isCustomSelected: false,
+      customInputValue: '',
     };
   }
 
@@ -298,6 +299,8 @@ export function resolveModelAfterDetection(
       changed: false,
       missing: false,
       recommendedModel: normalizedCurrent,
+      isCustomSelected: false,
+      customInputValue: '',
     };
   }
 
@@ -308,6 +311,8 @@ export function resolveModelAfterDetection(
       changed: recommended !== normalizedCurrent,
       missing: false,
       recommendedModel: recommended,
+      isCustomSelected: false,
+      customInputValue: '',
     };
   }
 
@@ -316,6 +321,8 @@ export function resolveModelAfterDetection(
     changed: false,
     missing: true,
     recommendedModel: recommended,
+    isCustomSelected: false,
+    customInputValue: '',
   };
 }
 
@@ -367,27 +374,91 @@ export function formatModelDetail(model) {
  * Build the complete, deterministic state for rendering the Settings model dropdown.
  * Guarantees:
  * - Existing saved model is NEVER silently dropped even if cached list is empty or missing it.
- * - Dropdown always has a valid selectedValue and a custom-model escape hatch.
+ * - When no detected list is available, lists built-in provider preset options marked as not yet
+ *   detected without duplicating the current model.
+ * - Preserves in-progress custom model selection & text when isCustomSelected is true.
  */
-export function buildModelSelectState({ provider, models = [], selectedModel = '', emptyReason = '' }) {
-  const fallback = PROVIDERS[provider]?.defaultModel || '';
+export function buildModelSelectState({
+  provider,
+  models = [],
+  selectedModel = '',
+  emptyReason = '',
+  isCustomSelected = false,
+  customInputValue = '',
+}) {
+  const meta = PROVIDERS[provider];
+  const fallback = meta?.defaultModel || '';
   const normalizedSelected = normalizeModelId(provider, selectedModel);
   const detectedModels = Array.isArray(models) ? models : [];
+  const rawCustom = String(customInputValue ?? '');
   const options = [];
 
   if (detectedModels.length === 0) {
+    const builtIns = Array.isArray(meta?.models) ? meta.models : [];
+    const builtInIds = new Set(builtIns.map((m) => normalizeModelId(provider, m.id)));
+    const seenValues = new Set();
     const effectiveModel = normalizedSelected || fallback;
-    if (effectiveModel) {
-      const suffix =
-        emptyReason === 'empty'
-          ? '目前設定・未偵測到可用清單'
-          : normalizedSelected
-            ? '目前設定・尚未偵測'
-            : '預設・尚未偵測';
+    const statusLabel = emptyReason === 'empty' ? '尚未偵測到清單' : '尚未偵測';
+
+    if (effectiveModel && !builtInIds.has(effectiveModel)) {
       options.push({
         value: effectiveModel,
-        label: `${effectiveModel}（${suffix}）`,
+        label: `${effectiveModel}（目前設定・${statusLabel}）`,
         isFallback: true,
+        isMissing: false,
+      });
+      seenValues.add(effectiveModel);
+    }
+
+    for (const preset of builtIns) {
+      const presetId = normalizeModelId(provider, preset.id);
+      if (!presetId || seenValues.has(presetId)) continue;
+      const presetLabel = preset.label || presetId;
+      options.push({
+        value: presetId,
+        label: `${presetLabel}（內建・${statusLabel}）`,
+        isBuiltIn: true,
+        isMissing: false,
+      });
+      seenValues.add(presetId);
+    }
+
+    options.push({
+      value: CUSTOM_MODEL_OPTION,
+      label: '自訂模型名稱...',
+      isCustom: true,
+    });
+
+    if (isCustomSelected) {
+      return {
+        options,
+        selectedValue: CUSTOM_MODEL_OPTION,
+        showCustomInput: true,
+        customInputValue: rawCustom,
+        isSelectedMissing: false,
+        recommendedModel: '',
+        detectedCount: 0,
+        selectedModelMeta: null,
+      };
+    }
+
+    return {
+      options,
+      selectedValue: effectiveModel || CUSTOM_MODEL_OPTION,
+      showCustomInput: !effectiveModel,
+      customInputValue: '',
+      isSelectedMissing: false,
+      recommendedModel: '',
+      detectedCount: 0,
+      selectedModelMeta: null,
+    };
+  }
+
+  if (isCustomSelected) {
+    for (const model of detectedModels) {
+      options.push({
+        value: model.id,
+        label: formatModelOptionLabel(model),
         isMissing: false,
       });
     }
@@ -399,12 +470,12 @@ export function buildModelSelectState({ provider, models = [], selectedModel = '
 
     return {
       options,
-      selectedValue: effectiveModel || CUSTOM_MODEL_OPTION,
-      showCustomInput: !effectiveModel,
-      customInputValue: '',
+      selectedValue: CUSTOM_MODEL_OPTION,
+      showCustomInput: true,
+      customInputValue: rawCustom,
       isSelectedMissing: false,
-      recommendedModel: '',
-      detectedCount: 0,
+      recommendedModel: pickDefaultModel(provider, detectedModels),
+      detectedCount: detectedModels.length,
       selectedModelMeta: null,
     };
   }

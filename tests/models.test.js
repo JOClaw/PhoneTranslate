@@ -1,5 +1,6 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { PROVIDERS } from '../js/config.js';
 import {
   CUSTOM_MODEL_OPTION,
   buildModelSelectState,
@@ -206,9 +207,17 @@ describe('models: pickDefaultModel and resolveModelAfterDetection', () => {
     assert.equal(pickDefaultModel('openai', openaiModels, 'old-removed-gpt'), 'gpt-5-mini');
   });
 
+  it('keeps built-in Gemini defaultModel and preset models identical to main', () => {
+    assert.equal(PROVIDERS.gemini.defaultModel, 'gemini-3.7-flash');
+    assert.deepEqual(
+      PROVIDERS.gemini.models.map((m) => m.id),
+      ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']
+    );
+  });
+
   it('preserves saved selection or falls back to default when detected list is empty', () => {
     assert.equal(pickDefaultModel('gemini', [], 'my-saved-model'), 'my-saved-model');
-    assert.equal(pickDefaultModel('gemini', [], ''), 'gemini-2.5-flash');
+    assert.equal(pickDefaultModel('gemini', [], ''), 'gemini-3.7-flash');
     assert.equal(pickDefaultModel('openai', [], 'my-openai-model'), 'my-openai-model');
     assert.equal(pickDefaultModel('openai', [], ''), 'gpt-4.1-mini');
   });
@@ -242,6 +251,28 @@ describe('models: pickDefaultModel and resolveModelAfterDetection', () => {
     assert.equal(res.model, 'my-saved-gemini');
     assert.equal(res.changed, false);
     assert.equal(res.missing, false);
+  });
+
+  it('resolveModelAfterDetection preserves in-progress custom model input without switching models', () => {
+    const resTyping = resolveModelAfterDetection('gemini', geminiModels, 'gemini-3.7-flash', {
+      forceDefaultIfMissing: true,
+      isCustomSelected: true,
+      customInputValue: 'my-wip-model',
+    });
+    assert.equal(resTyping.isCustomSelected, true);
+    assert.equal(resTyping.customInputValue, 'my-wip-model');
+    assert.equal(resTyping.changed, false);
+    assert.equal(resTyping.missing, false);
+
+    // Even if user just picked "__custom__" and hasn't typed yet
+    const resBlank = resolveModelAfterDetection('gemini', geminiModels, 'gemini-3.7-flash', {
+      forceDefaultIfMissing: true,
+      isCustomSelected: true,
+      customInputValue: '',
+    });
+    assert.equal(resBlank.isCustomSelected, true);
+    assert.equal(resBlank.customInputValue, '');
+    assert.equal(resBlank.changed, false);
   });
 });
 
@@ -302,19 +333,58 @@ describe('models: buildModelSelectState for empty list, normal list, and missing
     assert.equal(ui.selectedModelMeta, null);
   });
 
-  it('keeps saved model usable when detected list is empty', () => {
-    const uiNotDetected = buildModelSelectState({
+  it('preserves custom input state and typed text when detection finishes while editing custom model', () => {
+    const ui = buildModelSelectState({
+      provider: 'gemini',
+      models: detected,
+      selectedModel: 'gemini-3.7-flash',
+      isCustomSelected: true,
+      customInputValue: 'my-typing-custom-model',
+    });
+
+    assert.equal(ui.selectedValue, CUSTOM_MODEL_OPTION);
+    assert.equal(ui.showCustomInput, true);
+    assert.equal(ui.customInputValue, 'my-typing-custom-model');
+    assert.equal(ui.isSelectedMissing, false);
+    assert.equal(ui.detectedCount, 2);
+    assert.deepEqual(
+      ui.options.map((o) => o.value),
+      ['gemini-2.5-flash', 'gemini-2.5-pro', CUSTOM_MODEL_OPTION]
+    );
+  });
+
+  it('lists all built-in provider options marked as not yet detected without duplicating current model when list is empty', () => {
+    // Current model is one of the built-in presets -> must NOT be duplicated
+    const uiPreset = buildModelSelectState({
+      provider: 'gemini',
+      models: [],
+      selectedModel: 'gemini-3.6-flash',
+    });
+    assert.equal(uiPreset.selectedValue, 'gemini-3.6-flash');
+    assert.equal(uiPreset.detectedCount, 0);
+    assert.equal(uiPreset.isSelectedMissing, false);
+    assert.deepEqual(
+      uiPreset.options.map((o) => o.value),
+      ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', CUSTOM_MODEL_OPTION]
+    );
+    for (const opt of uiPreset.options.slice(0, 3)) {
+      assert.match(opt.label, /尚未偵測/);
+    }
+
+    // Current model is a custom saved model not in built-in presets -> prepended + all built-ins + custom
+    const uiCustomSaved = buildModelSelectState({
       provider: 'gemini',
       models: [],
       selectedModel: 'gemini-custom-saved',
     });
-    assert.equal(uiNotDetected.selectedValue, 'gemini-custom-saved');
-    assert.equal(uiNotDetected.detectedCount, 0);
-    assert.equal(uiNotDetected.isSelectedMissing, false);
-    assert.equal(uiNotDetected.options[0].value, 'gemini-custom-saved');
-    assert.match(uiNotDetected.options[0].label, /尚未偵測/);
-    assert.equal(uiNotDetected.options[1].value, CUSTOM_MODEL_OPTION);
+    assert.equal(uiCustomSaved.selectedValue, 'gemini-custom-saved');
+    assert.deepEqual(
+      uiCustomSaved.options.map((o) => o.value),
+      ['gemini-custom-saved', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', CUSTOM_MODEL_OPTION]
+    );
+    assert.match(uiCustomSaved.options[0].label, /尚未偵測/);
 
+    // Empty API detection result for OpenAI -> still lists built-in options without duplicates
     const uiEmptyResult = buildModelSelectState({
       provider: 'openai',
       models: [],
@@ -322,7 +392,11 @@ describe('models: buildModelSelectState for empty list, normal list, and missing
       emptyReason: 'empty',
     });
     assert.equal(uiEmptyResult.selectedValue, 'gpt-4.1-mini');
-    assert.match(uiEmptyResult.options[0].label, /未偵測到可用清單/);
+    assert.deepEqual(
+      uiEmptyResult.options.map((o) => o.value),
+      ['gpt-4.1-mini', 'gpt-5.2', 'gpt-5.4', CUSTOM_MODEL_OPTION]
+    );
+    assert.match(uiEmptyResult.options[0].label, /尚未偵測/);
   });
 
   it('formatModelOptionLabel avoids repeating identical displayName and id', () => {
