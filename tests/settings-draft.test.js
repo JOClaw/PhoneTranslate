@@ -5,6 +5,7 @@ import {
   createSettingsDraft,
   switchDraftProvider,
   validateConnectionTestDraft,
+  validateModelDetectDraft,
 } from '../js/settings-draft.js';
 
 function createInitialState() {
@@ -116,5 +117,60 @@ describe('m6: settings connection test empty API key guard', () => {
     const res = validateConnectionTestDraft({ apiKey: 'AIza-test-key' });
     assert.equal(res.ok, true);
     assert.equal(res.error, '');
+  });
+});
+
+describe('settings draft: model cache isolation and detect validation', () => {
+  it('preserves cachedModels and modelsUpdatedAt when switching providers and commits only on save', () => {
+    const state = {
+      provider: 'gemini',
+      providers: {
+        gemini: {
+          apiKey: 'mock-gemini-key',
+          model: 'gemini-2.5-flash',
+          baseUrl: '',
+          cachedModels: [{ id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' }],
+          modelsUpdatedAt: 1700000000000,
+        },
+        openai: {
+          apiKey: 'mock-openai-key',
+          model: 'gpt-4.1-mini',
+          baseUrl: '',
+          cachedModels: [],
+          modelsUpdatedAt: null,
+        },
+      },
+    };
+
+    const draft = createSettingsDraft(state);
+    draft.providers.gemini.cachedModels.push({ id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' });
+
+    // Switching with only { apiKey, model, baseUrl } must keep cachedModels on draft
+    switchDraftProvider(draft, 'openai', {
+      apiKey: 'mock-gemini-key',
+      model: 'gemini-2.5-pro',
+      baseUrl: '',
+    });
+
+    assert.equal(draft.providers.gemini.cachedModels.length, 2);
+    assert.equal(state.providers.gemini.cachedModels.length, 1);
+
+    commitSettingsDraft(state, draft, {
+      apiKey: 'mock-openai-key',
+      model: 'gpt-4.1-mini',
+      baseUrl: '',
+    });
+
+    assert.equal(state.providers.gemini.model, 'gemini-2.5-pro');
+    assert.equal(state.providers.gemini.cachedModels.length, 2);
+  });
+
+  it('validates empty API key before model detection', () => {
+    const empty = validateModelDetectDraft({ apiKey: '' });
+    assert.equal(empty.ok, false);
+    assert.match(empty.error, /請先輸入 API Key/);
+
+    const ok = validateModelDetectDraft({ apiKey: 'mock-key' });
+    assert.equal(ok.ok, true);
   });
 });

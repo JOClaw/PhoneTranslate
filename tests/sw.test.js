@@ -167,4 +167,8 @@ describe('m7: service worker offline fetch fallbacks', () => {
     });
     assert.equal(crossOriginRes.responded, false);
   });
+
+  it('includes ./js/models.js in APP_SHELL for offline PWA support', () => {
+    assert.match(SW_SOURCE, /'\.\/js\/models\.js'/);
+  });
 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { testConnection, translateImage, translateText } from '../js/api.js';
+import { listModels, testConnection, translateImage, translateText } from '../js/api.js';
 
 const originalFetch = globalThis.fetch;
 const originalSetTimeout = globalThis.setTimeout;
@@ -576,5 +576,261 @@ describe('m3: collapseRepeatedLines preserves legitimate repeats and collapses d
     });
 
     assert.equal(result.fullText, '標題\n招牌拉麵\n結尾');
+  });
+});
+
+describe('listModels: automatic model detection for Gemini and OpenAI', () => {
+  it('fetches paginated Gemini models via x-goog-api-key header, filters, and sorts without leaking key in URL', async () => {
+    const calls = [];
+    const mockFetch = async (url, options) => {
+      calls.push({ url, options });
+      if (!url.includes('pageToken=')) {
+        return makeJsonResponse({
+          models: [
+            {
+              name: 'models/embedding-001',
+              displayName: 'Embedding',
+              supportedGenerationMethods: ['embedContent'],
+            },
+            {
+              name: 'models/gemini-2.5-flash-preview-tts',
+              displayName: 'Gemini 2.5 Flash TTS',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/gemini-2.0-flash',
+              displayName: 'Gemini 2.0 Flash',
+              supportedGenerationMethods: ['generateContent'],
+            },
+          ],
+          nextPageToken: 'PAGE_2',
+        });
+      }
+      return makeJsonResponse({
+        models: [
+          {
+            name: 'models/gemini-2.5-flash',
+            displayName: 'Gemini 2.5 Flash',
+            supportedGenerationMethods: ['generateContent', 'countTokens'],
+          },
+          {
+            name: 'models/gemini-2.5-pro',
+            displayName: 'Gemini 2.5 Pro',
+            supportedGenerationMethods: ['generateContent'],
+          },
+        ],
+      });
+    };
+
+    const models = await listModels(GEMINI_CONFIG, { fetchImpl: mockFetch });
+
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.equal(call.options.method, 'GET');
+      assert.equal(call.options.headers['x-goog-api-key'], GEMINI_CONFIG.apiKey);
+      assert.equal(call.url.includes('key='), false);
+      assert.equal(call.url.includes(GEMINI_CONFIG.apiKey), false);
+    }
+    assert.match(calls[1].url, /pageToken=PAGE_2/);
+    assert.deepEqual(
+      models.map((m) => m.id),
+      ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-pro']
+    );
+  });
+
+  it('fetches OpenAI models via Bearer header, filters non-chat models, and sorts', async () => {
+    const calls = [];
+    const mockFetch = async (url, options) => {
+      calls.push({ url, options });
+      return makeJsonResponse({
+        object: 'list',
+        data: [
+          { id: 'whisper-1', owned_by: 'openai' },
+          { id: 'text-embedding-3-large', owned_by: 'openai' },
+          { id: 'gpt-4o-realtime-preview', owned_by: 'openai' },
+          { id: 'gpt-5.4', owned_by: 'openai' },
+          { id: 'gpt-4.1-mini', owned_by: 'openai' },
+        ],
+      });
+    };
+
+    const models = await listModels(OPENAI_CONFIG, { fetchImpl: mockFetch });
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.openai.com/v1/models');
+    assert.equal(calls[0].options.headers.Authorization, `Bearer ${OPENAI_CONFIG.apiKey}`);
+    assert.deepEqual(
+      models.map((m) => m.id),
+      ['gpt-4.1-mini', 'gpt-5.4']
+    );
+  });
+
+  it('returns empty array when API returns no usable models', async () => {
+    const emptyGemini = await listModels(GEMINI_CONFIG, {
+      fetchImpl: async () =>
+        makeJsonResponse({
+          models: [
+            { name: 'models/embedding-001', supportedGenerationMethods: ['embedContent'] },
+            { name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] },
+          ],
+        }),
+    });
+    assert.deepEqual(emptyGemini, []);
+
+    const emptyOpenAI = await listModels(OPENAI_CONFIG, {
+      fetchImpl: async () => makeJsonResponse({ data: [] }),
+    });
+    assert.deepEqual(emptyOpenAI, []);
+  });
+
+  it('rejects missing API key without calling fetch', async () => {
+    let called = false;
+    await assert.rejects(
+      () =>
+        listModels(
+          { ...GEMINI_CONFIG, apiKey: '   ' },
+          {
+            fetchImpl: async () => {
+              called = true;
+              return makeJsonResponse({ models: [] });
+            },
+          }
+        ),
+      /請先輸入 API Key/
+    );
+    assert.equal(called, false);
+  });
+
+  it('handles HTTP errors, network errors, timeouts, and HTML 200 without leaking API key', async () => {
+    // 401 invalid key
+    await assert.rejects(
+      () =>
+        listModels(GEMINI_CONFIG, {
+          fetchImpl: async () =>
+            makeJsonResponse({ error: { message: `Invalid key: ${GEMINI_CONFIG.apiKey}` } }, 401),
+        }),
+      (err) => {
+        assert.match(err.message, /API Key 無效或沒有權限/);
+        assert.equal(err.message.includes(GEMINI_CONFIG.apiKey), false);
+        return true;
+      }
+    );
+
+    // 500 server error that echoes API key in upstream body must redact key
+    await assert.rejects(
+      () =>
+        listModels(OPENAI_CONFIG, {
+          fetchImpl: async () =>
+            makeJsonResponse({ error: { message: `Upstream failed for ${OPENAI_CONFIG.apiKey}` } }, 500),
+        }),
+      (err) => {
+        assert.match(err.message, /HTTP 500/);
+        assert.equal(err.message.includes(OPENAI_CONFIG.apiKey), false);
+        return true;
+      }
+    );
+
+    // 404 bad Base URL for model list
+    await assert.rejects(
+      () =>
+        listModels(GEMINI_CONFIG, {
+          fetchImpl: async () => makeJsonResponse({ error: { message: 'Not found' } }, 404),
+        }),
+      /找不到 Google Gemini 模型清單端點/
+    );
+
+    // Non-JSON 200 HTML response
+    await assert.rejects(
+      () =>
+        listModels(OPENAI_CONFIG, {
+          fetchImpl: async () => makeJsonResponse('<html>Proxy Login</html>', 200),
+        }),
+      /伺服器回應不是有效的 JSON/
+    );
+
+    // Network failure
+    await assert.rejects(
+      () =>
+        listModels(GEMINI_CONFIG, {
+          fetchImpl: async () => {
+            throw new TypeError('Network down');
+          },
+        }),
+      /無法連線至 Google Gemini API/
+    );
+
+    // Timeout
+    await assert.rejects(
+      () =>
+        listModels(GEMINI_CONFIG, {
+          timeoutMs: 20,
+          fetchImpl: (_url, opts) =>
+            new Promise((_resolve, reject) => {
+              opts.signal.addEventListener('abort', () => {
+                reject(opts.signal.reason || new DOMException('Aborted', 'AbortError'));
+              });
+            }),
+        }),
+      /連線逾時/
+    );
+  });
+
+  it('propagates caller AbortSignal cancellation as AbortError', async () => {
+    const controller = new AbortController();
+    const promise = listModels(GEMINI_CONFIG, {
+      signal: controller.signal,
+      fetchImpl: (_url, opts) =>
+        new Promise((_resolve, reject) => {
+          opts.signal.addEventListener('abort', () => {
+            reject(opts.signal.reason || new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    });
+    controller.abort();
+
+    await assert.rejects(
+      () => promise,
+      (err) => err?.name === 'AbortError'
+    );
+  });
+
+  it('normalizes Gemini models/ prefix in translation endpoint and ignores thought parts', async () => {
+    const calls = [];
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, options });
+      return makeJsonResponse({
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              parts: [
+                { thought: true, text: 'internal reasoning' },
+                {
+                  text: JSON.stringify({
+                    detectedLanguage: '繁體中文',
+                    translatedText: 'Hello',
+                    pronunciation: '',
+                    notes: '',
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+    };
+
+    const result = await translateText({
+      text: '你好',
+      sourceLang: 'zh-TW',
+      targetLang: 'en',
+      config: { ...GEMINI_CONFIG, model: 'models/gemini-2.5-flash' },
+    });
+
+    assert.equal(result.translatedText, 'Hello');
+    assert.equal(
+      calls[0].url,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+    );
   });
 });

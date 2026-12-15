@@ -1,4 +1,5 @@
-import { getLanguageByCode } from './config.js';
+import { getLanguageByCode, PROVIDERS } from './config.js';
+import { filterAndSortModels, normalizeModelId } from './models.js';
 
 /* ==========================================================================
    Strict Structured Output Schemas (Shared by Gemini responseSchema & OpenAI json_schema)
@@ -211,7 +212,20 @@ function parseJsonResponse(rawText) {
   }
 }
 
-function formatHttpError(status, bodyText, providerName) {
+function sanitizeErrorMessage(message, apiKey) {
+  let out = String(message || '');
+  const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (trimmedKey && trimmedKey.length >= 4) {
+    out = out.split(trimmedKey).join('[REDACTED]');
+    const encoded = encodeURIComponent(trimmedKey);
+    if (encoded !== trimmedKey) {
+      out = out.split(encoded).join('[REDACTED]');
+    }
+  }
+  return out;
+}
+
+function formatHttpError(status, bodyText, providerName, { apiKey = '', isModelList = false } = {}) {
   let detail = '';
   try {
     const parsed = JSON.parse(bodyText);
@@ -220,13 +234,18 @@ function formatHttpError(status, bodyText, providerName) {
     detail = bodyText?.slice(0, 160) || '';
   }
 
-  if (status === 400 && /API key/i.test(detail)) {
+  detail = sanitizeErrorMessage(detail, apiKey);
+
+  if (status === 400 && /API key|api_key_invalid/i.test(detail)) {
     return `${providerName} API Key 格式不正確，請到設定檢查。`;
   }
   if (status === 401 || status === 403) {
     return `${providerName} API Key 無效或沒有權限（HTTP ${status}），請檢查設定。`;
   }
   if (status === 404) {
+    if (isModelList) {
+      return `找不到 ${providerName} 模型清單端點（HTTP 404），請確認 Base URL 設定是否正確。`;
+    }
     return `找不到指定的模型，請在設定中確認模型名稱是否正確。`;
   }
   if (status === 429) {
@@ -237,6 +256,7 @@ function formatHttpError(status, bodyText, providerName) {
 
 const TEXT_TIMEOUT_MS = 60_000;
 const IMAGE_TIMEOUT_MS = 120_000;
+const MODELS_TIMEOUT_MS = 20_000;
 const TRUNCATED_OUTPUT_ERROR = '內容過長被截斷，請改用純文字模式或裁切圖片後重試。';
 
 function parseApiResponseJson(text, providerName) {
@@ -247,30 +267,49 @@ function parseApiResponseJson(text, providerName) {
   }
 }
 
-async function fetchWithTimeout(url, options, timeoutMs, providerName) {
+async function fetchWithTimeout(url, options, timeoutMs, providerName, { fetchImpl, signal } = {}) {
+  if (signal?.aborted) {
+    throw new DOMException('Request aborted', 'AbortError');
+  }
+
   const controller = new AbortController();
   let timedOut = false;
+  let externallyAborted = false;
+
+  const onExternalAbort = () => {
+    externallyAborted = true;
+    controller.abort(signal.reason || new DOMException('Request aborted', 'AbortError'));
+  };
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort(new DOMException('Request timed out', 'TimeoutError'));
   }, timeoutMs);
 
+  const doFetch = fetchImpl || fetch;
+
   try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
+    const res = await doFetch(url, { ...options, signal: controller.signal });
     const text = await res.text();
     return { res, text };
   } catch (err) {
+    if (externallyAborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
     if (timedOut || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
       throw new Error(`${providerName} API 連線逾時，請檢查網路狀況後重試。`);
     }
     throw new Error(`無法連線至 ${providerName} API，請檢查網路連線。`);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
 async function callGemini({ config, prompt, image, schema, timeoutMs }) {
-  const endpoint = `${config.baseUrl}/models/${encodeURIComponent(config.model)}:generateContent`;
+  const modelId = normalizeModelId('gemini', config.model);
+  const endpoint = `${config.baseUrl}/models/${encodeURIComponent(modelId)}:generateContent`;
   const parts = [{ text: prompt }];
 
   if (image) {
@@ -282,12 +321,12 @@ async function callGemini({ config, prompt, image, schema, timeoutMs }) {
     });
   }
 
-  const buildBody = (useSchema) => ({
+  const buildBody = ({ useSchema, useJsonMime }) => ({
     contents: [{ role: 'user', parts }],
     generationConfig: {
       temperature: 0,
-      responseMimeType: 'application/json',
-      ...(useSchema && schema ? { responseSchema: toGeminiSchema(schema) } : {}),
+      ...(useJsonMime ? { responseMimeType: 'application/json' } : {}),
+      ...(useJsonMime && useSchema && schema ? { responseSchema: toGeminiSchema(schema) } : {}),
     },
   });
 
@@ -308,15 +347,30 @@ async function callGemini({ config, prompt, image, schema, timeoutMs }) {
       'Google Gemini'
     );
 
-  let { res, text } = await send(buildBody(true));
+  let useSchema = Boolean(schema);
+  let useJsonMime = true;
+  let res;
+  let text;
 
-  // Graceful fallback if a custom endpoint or model rejects responseSchema
-  if (!res.ok && res.status === 400 && /responseSchema|schema/i.test(text)) {
-    ({ res, text } = await send(buildBody(false)));
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    ({ res, text } = await send(buildBody({ useSchema, useJsonMime })));
+    if (res.ok || res.status !== 400) break;
+
+    let changed = false;
+    if (useSchema && /responseSchema|response_schema|schema/i.test(text)) {
+      useSchema = false;
+      changed = true;
+    }
+    if (useJsonMime && /responseMimeType|response_mime_type|json mode/i.test(text)) {
+      useJsonMime = false;
+      useSchema = false;
+      changed = true;
+    }
+    if (!changed) break;
   }
 
   if (!res.ok) {
-    throw new Error(formatHttpError(res.status, text, 'Google Gemini'));
+    throw new Error(formatHttpError(res.status, text, 'Google Gemini', { apiKey: config.apiKey }));
   }
 
   const data = parseApiResponseJson(text, 'Google Gemini');
@@ -325,7 +379,11 @@ async function callGemini({ config, prompt, image, schema, timeoutMs }) {
   if (finishReason === 'MAX_TOKENS') {
     throw new Error(TRUNCATED_OUTPUT_ERROR);
   }
-  const output = candidate?.content?.parts?.map((p) => p.text || '').join('') || '';
+  const output =
+    candidate?.content?.parts
+      ?.filter((p) => typeof p?.text === 'string' && !p?.thought)
+      .map((p) => p.text)
+      .join('') || '';
   if (!output) {
     throw new Error(finishReason ? `Gemini 未回傳譯文（原因：${finishReason}）` : 'Gemini 未回傳譯文，請重試。');
   }
@@ -417,7 +475,7 @@ async function callOpenAI({ config, prompt, image, schema, schemaName = 'transla
   }
 
   if (!res.ok) {
-    throw new Error(formatHttpError(res.status, text, 'OpenAI'));
+    throw new Error(formatHttpError(res.status, text, 'OpenAI', { apiKey: config.apiKey }));
   }
 
   const data = parseApiResponseJson(text, 'OpenAI');
@@ -652,4 +710,94 @@ export async function testConnection(config) {
     ok: true,
     message: `連線成功！已驗證 ${config.name}（${config.model}）`,
   };
+}
+
+/**
+ * Auto-detect available models from the active provider API:
+ * - Gemini: GET {baseUrl}/models?pageSize=100 (x-goog-api-key header, nextPageToken pagination)
+ * - OpenAI: GET {baseUrl}/models (Authorization: Bearer header)
+ * Filters to models usable for PhoneTranslate's text/image JSON translation and sorts them.
+ */
+export async function listModels(config, { fetchImpl, signal, timeoutMs = MODELS_TIMEOUT_MS, maxPages = 20 } = {}) {
+  const provider = config?.provider === 'openai' ? 'openai' : 'gemini';
+  const meta = PROVIDERS[provider];
+  const providerName = config?.name || meta.name;
+  const apiKey = typeof config?.apiKey === 'string' ? config.apiKey.trim() : '';
+  const baseUrl = String(config?.baseUrl || meta.defaultBaseUrl).trim().replace(/\/+$/, '');
+
+  if (!apiKey) {
+    throw new Error('請先輸入 API Key 再偵測可用模型。');
+  }
+
+  if (provider === 'openai') {
+    const endpoint = `${baseUrl}/models`;
+    const { res, text } = await fetchWithTimeout(
+      endpoint,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+      },
+      timeoutMs,
+      providerName,
+      { fetchImpl, signal }
+    );
+
+    if (!res.ok) {
+      throw new Error(formatHttpError(res.status, text, providerName, { apiKey, isModelList: true }));
+    }
+
+    const data = parseApiResponseJson(text, providerName);
+    const rawModels = Array.isArray(data?.data)
+      ? data.data
+      : Array.isArray(data?.models)
+        ? data.models
+        : [];
+    return filterAndSortModels('openai', rawModels);
+  }
+
+  const collected = [];
+  const seenTokens = new Set();
+  let pageToken = '';
+  let pages = 0;
+
+  while (pages < maxPages) {
+    pages += 1;
+    const params = new URLSearchParams({ pageSize: '100' });
+    if (pageToken) {
+      params.set('pageToken', pageToken);
+    }
+
+    const endpoint = `${baseUrl}/models?${params.toString()}`;
+    const { res, text } = await fetchWithTimeout(
+      endpoint,
+      {
+        method: 'GET',
+        headers: {
+          'x-goog-api-key': apiKey,
+        },
+      },
+      timeoutMs,
+      providerName,
+      { fetchImpl, signal }
+    );
+
+    if (!res.ok) {
+      throw new Error(formatHttpError(res.status, text, providerName, { apiKey, isModelList: true }));
+    }
+
+    const data = parseApiResponseJson(text, providerName);
+    const models = Array.isArray(data?.models) ? data.models : [];
+    collected.push(...models);
+
+    const nextToken = typeof data?.nextPageToken === 'string' ? data.nextPageToken.trim() : '';
+    if (!nextToken || seenTokens.has(nextToken)) {
+      break;
+    }
+    seenTokens.add(nextToken);
+    pageToken = nextToken;
+  }
+
+  return filterAndSortModels('gemini', collected);
 }

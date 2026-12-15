@@ -7,7 +7,7 @@
 - **雙向語言翻譯**：自由選擇輸入語言與輸出語言（支援自動偵測、繁體中文、日文、英文、韓文、法文、西班牙文、泰文、越南文、德文），並支援一鍵交換語言與快速目標語言切換。
 - **文字翻譯**：輸入繁體中文快速翻譯成日文、英文等語言，附帶日文／韓文讀音輔助、一鍵複製與「大字顯示」模式，方便直接出示給對方看。
 - **圖片／菜單結構化翻譯**：支援 iPhone 直接拍照或從相簿上傳（內建前端自動壓縮，節省流量並加快速度），自動辨識日文／英文菜單、招牌與商品標籤，將品項、價格、原文對照與料理說明分組整理；點擊任一品項可放大原文「指給店員看」。
-- **多 API 引擎自由切換**：在設定頁可隨時切換 **Google Gemini**（`gemini-3.7-flash`、`gemini-3.6-flash`、`gemini-3.5-flash-lite`）或 **OpenAI**（`gpt-4.1-mini`、`gpt-5.2`、`gpt-5.4`），支援連線測試、自訂模型與自訂 Base URL。所有 API Key 僅儲存在您手機的本機瀏覽器中。
+- **多 API 引擎與自動模型偵測**：在設定頁可隨時切換 **Google Gemini** 或 **OpenAI**，輸入 API Key 後會自動偵測該金鑰可用的翻譯模型（支援手動重新整理、依適用性過濾與優先排序，並於本機快取清單），透過下拉選單選擇模型；亦支援連線測試、自訂模型名稱與自訂 Base URL，偵測失敗或無快取時仍保留既有設定可繼續翻譯。所有 API Key 僅儲存在您手機的本機瀏覽器中。
 
 ## 快速部署到 GitHub Pages（讓 iPhone 直接打開）
 
@@ -55,7 +55,8 @@ node --test tests/api.test.js
 
 各測試檔涵蓋範圍：
 
-- `tests/api.test.js`：Gemini 以 Header 傳送 API Key、請求逾時中止、回應截斷偵測、非 JSON 200 回應處理、OpenAI 400 參數降級重試與重複行摺疊。
+- `tests/api.test.js`：Gemini 以 Header 傳送 API Key、請求逾時中止、回應截斷偵測、非 JSON 200 回應處理、OpenAI 400 參數降級重試、重複行摺疊，以及 `listModels` 模型偵測與錯誤安全處理。
+- `tests/models.test.js`：可用模型過濾與排序、預設模型挑選、空清單／偵測失敗與已儲存模型不在清單中的保留邏輯，以及舊版儲存相容性。
 - `tests/image-translator.test.js`：圖片翻譯競態條件保護（切換圖片時捨棄過期結果與錯誤、防止重複觸發與取消進行中請求）。
 - `tests/image-utils.test.js`：圖片一律經 Canvas 重編碼以移除 EXIF 與縮放尺寸，並以 `URL.createObjectURL` 解碼與釋放資源。
 - `tests/settings-draft.test.js`：設定視窗切換供應商時的草稿隔離、儲存提交，以及測試連線前的空白 API Key 檢查。

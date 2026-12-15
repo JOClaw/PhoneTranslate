@@ -353,9 +353,24 @@
 
         <!-- Model Select -->
         <div class="form-group">
-          <label for="modelSelect" class="form-label">模型選擇</label>
+          <div class="label-row">
+            <label for="modelSelect" class="form-label">模型選擇</label>
+            <button type="button" id="refreshModelsBtn" class="text-action-btn model-refresh-btn">
+              ↻ 重新整理清單
+            </button>
+          </div>
           <select id="modelSelect" class="text-input"></select>
           <input type="text" id="customModelInput" class="text-input mt-8" placeholder="輸入自訂模型名稱" hidden />
+          <div class="model-meta-row" id="modelMetaRow">
+            <span id="modelCountText" class="form-hint">尚未偵測可用模型</span>
+            <span id="modelUpdatedText" class="form-hint"></span>
+          </div>
+          <div id="modelDetailBox" class="model-detail-box" hidden>
+            <div id="modelDetailTitle" class="model-detail-title"></div>
+            <p id="modelDetailDesc" class="model-detail-desc" hidden></p>
+            <div id="modelDetailMeta" class="model-detail-meta" hidden></div>
+          </div>
+          <div id="modelStatusBox" class="status-box" role="status" hidden></div>
         </div>
 
         <!-- Advanced Base URL -->

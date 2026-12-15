@@ -8,7 +8,14 @@ import {
 } from './config.js';
 import { loadState, saveState, getActiveProviderConfig } from './storage.js';
 import { compressImageFile } from './image-utils.js';
-import { translateText, translateImage, testConnection } from './api.js';
+import { translateText, translateImage, testConnection, listModels } from './api.js';
+import {
+  CUSTOM_MODEL_OPTION,
+  buildModelSelectState,
+  formatModelDetail,
+  normalizeModelId,
+  resolveModelAfterDetection,
+} from './models.js';
 import {
   LINE_SHARE_BASE_URL,
   MAX_LINE_SHARE_URL_LEN,
@@ -21,6 +28,7 @@ import {
   createSettingsDraft,
   switchDraftProvider,
   validateConnectionTestDraft,
+  validateModelDetectDraft,
 } from './settings-draft.js';
 import { createImageTranslationRunner } from './image-translator.js';
 
@@ -33,6 +41,10 @@ let showRawImageText = false;
 let isTextBusy = false;
 const imageTranslationRunner = createImageTranslationRunner();
 let settingsDraft = null;
+let modelDetectRequestId = 0;
+let modelDetectAbortController = null;
+let lastDetectedSignature = { gemini: '', openai: '' };
+let lastDetectEmpty = { gemini: false, openai: false };
 let toastTimer = null;
 let pendingLongShareText = '';
 
@@ -110,8 +122,16 @@ const els = {
   apiKeyHelpLink: document.getElementById('apiKeyHelpLink'),
   apiKeyInput: document.getElementById('apiKeyInput'),
   toggleKeyVisibilityBtn: document.getElementById('toggleKeyVisibilityBtn'),
+  refreshModelsBtn: document.getElementById('refreshModelsBtn'),
   modelSelect: document.getElementById('modelSelect'),
   customModelInput: document.getElementById('customModelInput'),
+  modelCountText: document.getElementById('modelCountText'),
+  modelUpdatedText: document.getElementById('modelUpdatedText'),
+  modelDetailBox: document.getElementById('modelDetailBox'),
+  modelDetailTitle: document.getElementById('modelDetailTitle'),
+  modelDetailDesc: document.getElementById('modelDetailDesc'),
+  modelDetailMeta: document.getElementById('modelDetailMeta'),
+  modelStatusBox: document.getElementById('modelStatusBox'),
   baseUrlInput: document.getElementById('baseUrlInput'),
   themePills: document.getElementById('themePills'),
   testStatusBox: document.getElementById('testStatusBox'),
@@ -748,15 +768,252 @@ function loadMenuDemo() {
    Settings Modal
    ========================================================================== */
 
+function setModelStatus(message = '', variant = 'info') {
+  if (!message) {
+    els.modelStatusBox.textContent = '';
+    els.modelStatusBox.className = 'status-box';
+    els.modelStatusBox.hidden = true;
+    return;
+  }
+  els.modelStatusBox.textContent = message;
+  els.modelStatusBox.className = `status-box ${variant}`;
+  els.modelStatusBox.hidden = false;
+}
+
+function formatModelUpdatedAt(ts) {
+  if (!ts) return '';
+  try {
+    return `上次更新：${new Date(ts).toLocaleString('zh-TW')}`;
+  } catch {
+    return '';
+  }
+}
+
+function setModelRefreshBusy(busy) {
+  els.refreshModelsBtn.disabled = busy;
+  els.refreshModelsBtn.textContent = busy ? '偵測中...' : '↻ 重新整理清單';
+}
+
+function cancelModelDetection() {
+  modelDetectRequestId += 1;
+  if (modelDetectAbortController) {
+    modelDetectAbortController.abort();
+    modelDetectAbortController = null;
+  }
+  setModelRefreshBusy(false);
+}
+
+function renderModelDetail(modelMeta) {
+  const detail = formatModelDetail(modelMeta);
+  if (!detail) {
+    els.modelDetailBox.hidden = true;
+    return;
+  }
+  els.modelDetailTitle.textContent = detail.title;
+  els.modelDetailDesc.textContent = detail.description;
+  els.modelDetailDesc.hidden = !detail.description;
+  els.modelDetailMeta.textContent = detail.meta;
+  els.modelDetailMeta.hidden = !detail.meta;
+  els.modelDetailBox.hidden = false;
+}
+
+function renderModelPicker(providerId, { preserveStatus = false } = {}) {
+  const saved = settingsDraft?.providers?.[providerId] || state.providers[providerId] || {};
+  const cachedModels = Array.isArray(saved.cachedModels) ? saved.cachedModels : [];
+  const pickerState = buildModelSelectState({
+    provider: providerId,
+    models: cachedModels,
+    selectedModel: saved.model || '',
+    emptyReason: lastDetectEmpty[providerId] ? 'empty' : '',
+  });
+
+  els.modelSelect.innerHTML = '';
+  for (const optDef of pickerState.options) {
+    const opt = document.createElement('option');
+    opt.value = optDef.value;
+    opt.textContent = optDef.label;
+    els.modelSelect.appendChild(opt);
+  }
+
+  els.modelSelect.value = pickerState.selectedValue;
+  els.customModelInput.hidden = !pickerState.showCustomInput;
+  els.customModelInput.value = pickerState.customInputValue;
+
+  if (pickerState.detectedCount > 0) {
+    els.modelCountText.textContent = `共偵測到 ${pickerState.detectedCount} 個可用模型`;
+    els.modelUpdatedText.textContent = formatModelUpdatedAt(saved.modelsUpdatedAt);
+  } else if (lastDetectEmpty[providerId]) {
+    els.modelCountText.textContent = '未偵測到可用於翻譯的模型（維持目前設定）';
+    els.modelUpdatedText.textContent = formatModelUpdatedAt(saved.modelsUpdatedAt);
+  } else {
+    els.modelCountText.textContent = '尚未偵測可用模型（輸入 API Key 後將自動偵測）';
+    els.modelUpdatedText.textContent = '';
+  }
+
+  renderModelDetail(pickerState.selectedModelMeta);
+
+  if (!preserveStatus) {
+    if (pickerState.isSelectedMissing) {
+      setModelStatus(
+        `目前設定的模型「${pickerState.selectedValue}」不在偵測清單中；您仍可維持使用，或改選下方可用模型（建議：${pickerState.recommendedModel}）。`,
+        'warn'
+      );
+    } else {
+      setModelStatus('');
+    }
+  }
+}
+
+function maybeAutoDetectModels(providerId, { forceDefaultIfMissing = false } = {}) {
+  if (!settingsDraft || settingsDraft.provider !== providerId) return;
+  const apiKey = els.apiKeyInput.value.trim();
+  const baseUrl = els.baseUrlInput.value.trim();
+  if (!apiKey) return;
+
+  const signature = `${apiKey}\0${baseUrl}`;
+  if (lastDetectedSignature[providerId] === signature) return;
+
+  detectModelsForDraft({ trigger: 'auto', forceDefaultIfMissing });
+}
+
+async function detectModelsForDraft({ trigger = 'manual', forceDefaultIfMissing = false } = {}) {
+  if (!settingsDraft) return false;
+  const providerId = settingsDraft.provider;
+  const meta = PROVIDERS[providerId];
+  const draft = collectDraftProviderConfig();
+
+  const validation = validateModelDetectDraft(draft);
+  if (!validation.ok) {
+    if (trigger === 'manual') {
+      setModelStatus(validation.error, 'err');
+      els.apiKeyInput.focus();
+    }
+    return false;
+  }
+
+  // Persist current draft text inputs before async fetch
+  settingsDraft.providers[providerId] = {
+    ...(settingsDraft.providers[providerId] || {}),
+    ...draft,
+  };
+
+  cancelModelDetection();
+  const requestId = modelDetectRequestId;
+  const controller = new AbortController();
+  modelDetectAbortController = controller;
+
+  setModelRefreshBusy(true);
+  setModelStatus(`正在偵測 ${meta.name} 可用模型...`, 'info');
+
+  const resolvedBaseUrl = (draft.baseUrl || meta.defaultBaseUrl).replace(/\/+$/, '');
+  const signature = `${draft.apiKey}\0${draft.baseUrl}`;
+
+  try {
+    const models = await listModels(
+      {
+        provider: providerId,
+        name: meta.name,
+        apiKey: draft.apiKey,
+        baseUrl: resolvedBaseUrl,
+      },
+      { signal: controller.signal }
+    );
+
+    if (requestId !== modelDetectRequestId || !settingsDraft || settingsDraft.provider !== providerId) {
+      return false;
+    }
+
+    const now = Date.now();
+    lastDetectedSignature[providerId] = signature;
+    const currentModel = settingsDraft.providers[providerId]?.model || draft.model || meta.defaultModel;
+
+    if (models.length === 0) {
+      lastDetectEmpty[providerId] = true;
+      settingsDraft.providers[providerId] = {
+        ...settingsDraft.providers[providerId],
+        model: currentModel,
+        cachedModels: [],
+        modelsUpdatedAt: now,
+      };
+      renderModelPicker(providerId, { preserveStatus: true });
+      setModelStatus(
+        `未偵測到適用於翻譯的可用模型，已維持目前設定（${currentModel}），翻譯功能仍可使用。`,
+        'warn'
+      );
+      return true;
+    }
+
+    lastDetectEmpty[providerId] = false;
+    const resolution = resolveModelAfterDetection(providerId, models, currentModel, {
+      forceDefaultIfMissing,
+    });
+
+    settingsDraft.providers[providerId] = {
+      ...settingsDraft.providers[providerId],
+      model: resolution.model,
+      cachedModels: models,
+      modelsUpdatedAt: now,
+    };
+
+    renderModelPicker(providerId, { preserveStatus: true });
+
+    if (resolution.missing) {
+      setModelStatus(
+        `已載入 ${models.length} 個可用模型；目前設定的「${resolution.model}」不在清單中，您可維持使用或改選下方可用模型（建議：${resolution.recommendedModel}）。`,
+        'warn'
+      );
+    } else if (resolution.changed) {
+      setModelStatus(
+        `已偵測到 ${models.length} 個可用模型，並自動選取 ${resolution.model}。`,
+        'ok'
+      );
+    } else {
+      setModelStatus(`已成功載入 ${models.length} 個可用模型。`, 'ok');
+    }
+    return true;
+  } catch (err) {
+    if (
+      err?.name === 'AbortError' ||
+      requestId !== modelDetectRequestId ||
+      !settingsDraft ||
+      settingsDraft.provider !== providerId
+    ) {
+      return false;
+    }
+
+    lastDetectedSignature[providerId] = signature;
+    setModelStatus(
+      `${err?.message || '偵測模型清單失敗。'}（已維持目前模型設定，仍可繼續翻譯）`,
+      'err'
+    );
+    return false;
+  } finally {
+    if (requestId === modelDetectRequestId) {
+      modelDetectAbortController = null;
+      setModelRefreshBusy(false);
+    }
+  }
+}
+
 function openSettingsModal() {
+  cancelModelDetection();
   settingsDraft = createSettingsDraft(state);
+  lastDetectedSignature = { gemini: '', openai: '' };
+  lastDetectEmpty = { gemini: false, openai: false };
   els.testStatusBox.hidden = true;
   renderSettingsFields(settingsDraft.provider);
   renderThemePills();
   els.settingsBackdrop.hidden = false;
+
+  const activeProvider = settingsDraft.provider;
+  const saved = settingsDraft.providers[activeProvider] || {};
+  if ((saved.apiKey || '').trim() && (!Array.isArray(saved.cachedModels) || saved.cachedModels.length === 0)) {
+    maybeAutoDetectModels(activeProvider, { forceDefaultIfMissing: false });
+  }
 }
 
 function closeSettingsModal() {
+  cancelModelDetection();
   settingsDraft = null;
   els.settingsBackdrop.hidden = true;
 }
@@ -775,42 +1032,24 @@ function renderSettingsFields(providerId) {
   els.apiKeyInput.type = 'password';
   els.toggleKeyVisibilityBtn.textContent = '顯示';
 
-  // Populate model dropdown
-  els.modelSelect.innerHTML = '';
-  let matchedPreset = false;
-  for (const m of meta.models) {
-    const opt = document.createElement('option');
-    opt.value = m.id;
-    opt.textContent = m.label;
-    if (saved.model === m.id) matchedPreset = true;
-    els.modelSelect.appendChild(opt);
-  }
-  const customOpt = document.createElement('option');
-  customOpt.value = '__custom__';
-  customOpt.textContent = '自訂模型名稱...';
-  els.modelSelect.appendChild(customOpt);
-
-  if (matchedPreset || !saved.model) {
-    els.modelSelect.value = saved.model || meta.defaultModel;
-    els.customModelInput.hidden = true;
-    els.customModelInput.value = '';
-  } else {
-    els.modelSelect.value = '__custom__';
-    els.customModelInput.hidden = false;
-    els.customModelInput.value = saved.model;
-  }
-
   els.baseUrlInput.value = saved.baseUrl || '';
   els.baseUrlInput.placeholder = `預設：${meta.defaultBaseUrl}`;
+
+  if ((saved.apiKey || '').trim() && Array.isArray(saved.cachedModels) && saved.cachedModels.length > 0) {
+    lastDetectedSignature[providerId] = `${(saved.apiKey || '').trim()}\0${(saved.baseUrl || '').trim()}`;
+  }
+
+  renderModelPicker(providerId);
 }
 
 function collectDraftProviderConfig() {
   const activeDraftProvider = settingsDraft?.provider || state.provider;
   const meta = PROVIDERS[activeDraftProvider];
+  const existingModel = settingsDraft?.providers?.[activeDraftProvider]?.model || '';
   const selectedModel =
-    els.modelSelect.value === '__custom__'
-      ? els.customModelInput.value.trim() || meta.defaultModel
-      : els.modelSelect.value;
+    els.modelSelect.value === CUSTOM_MODEL_OPTION
+      ? normalizeModelId(activeDraftProvider, els.customModelInput.value) || existingModel || meta.defaultModel
+      : normalizeModelId(activeDraftProvider, els.modelSelect.value) || existingModel || meta.defaultModel;
 
   return {
     apiKey: els.apiKeyInput.value.trim(),
@@ -1043,17 +1282,24 @@ function bindEvents() {
     if (e.target === els.settingsBackdrop) closeSettingsModal();
   });
 
-  els.chooseGeminiBtn.addEventListener('click', () => {
-    switchDraftProvider(settingsDraft, 'gemini', collectDraftProviderConfig());
+  const switchSettingsProvider = (nextProvider) => {
+    if (!settingsDraft || settingsDraft.provider === nextProvider) return;
+    cancelModelDetection();
+    switchDraftProvider(settingsDraft, nextProvider, collectDraftProviderConfig());
     els.testStatusBox.hidden = true;
-    renderSettingsFields('gemini');
-  });
+    renderSettingsFields(nextProvider);
 
-  els.chooseOpenAIBtn.addEventListener('click', () => {
-    switchDraftProvider(settingsDraft, 'openai', collectDraftProviderConfig());
-    els.testStatusBox.hidden = true;
-    renderSettingsFields('openai');
-  });
+    const nextSaved = settingsDraft.providers[nextProvider] || {};
+    if (
+      (nextSaved.apiKey || '').trim() &&
+      (!Array.isArray(nextSaved.cachedModels) || nextSaved.cachedModels.length === 0)
+    ) {
+      maybeAutoDetectModels(nextProvider, { forceDefaultIfMissing: false });
+    }
+  };
+
+  els.chooseGeminiBtn.addEventListener('click', () => switchSettingsProvider('gemini'));
+  els.chooseOpenAIBtn.addEventListener('click', () => switchSettingsProvider('openai'));
 
   els.toggleKeyVisibilityBtn.addEventListener('click', () => {
     const isHidden = els.apiKeyInput.type === 'password';
@@ -1061,9 +1307,51 @@ function bindEvents() {
     els.toggleKeyVisibilityBtn.textContent = isHidden ? '隱藏' : '顯示';
   });
 
+  const handleCredentialAutoDetect = () => {
+    if (!settingsDraft) return;
+    const providerId = settingsDraft.provider;
+    const prevSavedKey = (state.providers?.[providerId]?.apiKey || '').trim();
+    const nextKey = els.apiKeyInput.value.trim();
+    const keyChanged = nextKey !== prevSavedKey;
+    maybeAutoDetectModels(providerId, { forceDefaultIfMissing: keyChanged });
+  };
+
+  els.apiKeyInput.addEventListener('change', handleCredentialAutoDetect);
+  els.apiKeyInput.addEventListener('paste', () => {
+    setTimeout(handleCredentialAutoDetect, 120);
+  });
+  els.baseUrlInput.addEventListener('change', () => {
+    if (!settingsDraft) return;
+    maybeAutoDetectModels(settingsDraft.provider, { forceDefaultIfMissing: true });
+  });
+
+  els.refreshModelsBtn.addEventListener('click', () => {
+    detectModelsForDraft({ trigger: 'manual', forceDefaultIfMissing: false });
+  });
+
   els.modelSelect.addEventListener('change', () => {
-    els.customModelInput.hidden = els.modelSelect.value !== '__custom__';
-    if (!els.customModelInput.hidden) els.customModelInput.focus();
+    const isCustom = els.modelSelect.value === CUSTOM_MODEL_OPTION;
+    els.customModelInput.hidden = !isCustom;
+    if (isCustom) {
+      renderModelDetail(null);
+      els.customModelInput.focus();
+      return;
+    }
+
+    if (settingsDraft) {
+      const providerId = settingsDraft.provider;
+      const selected = normalizeModelId(providerId, els.modelSelect.value);
+      settingsDraft.providers[providerId] = {
+        ...(settingsDraft.providers[providerId] || {}),
+        model: selected,
+      };
+      const cached = settingsDraft.providers[providerId]?.cachedModels || [];
+      const matched = cached.find((m) => m.id === selected) || null;
+      renderModelDetail(matched);
+      if (matched) {
+        setModelStatus(`已選擇模型：${selected}`, 'ok');
+      }
+    }
   });
 
   els.themePills.querySelectorAll('.theme-pill').forEach((btn) => {

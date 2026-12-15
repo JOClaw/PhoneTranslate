@@ -1,10 +1,11 @@
-const CACHE_NAME = 'phonetranslate-v21';
+const CACHE_NAME = 'phonetranslate-v22';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/styles.css',
   './js/config.js',
+  './js/models.js',
   './js/storage.js',
   './js/image-utils.js',
   './js/api.js',

@@ -1176,6 +1176,58 @@ button {
   color: var(--text-muted);
 }
 
+.model-refresh-btn {
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 8px;
+}
+
+.model-refresh-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.model-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.model-detail-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.model-detail-box[hidden] {
+  display: none;
+}
+
+.model-detail-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.model-detail-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.model-detail-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
 .mt-8 { margin-top: 8px; }
 .mt-10 { margin-top: 10px; }
 
@@ -1225,6 +1277,16 @@ button {
 .status-box.ok {
   background: var(--success-soft);
   color: var(--success);
+}
+
+.status-box.info {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.status-box.warn {
+  background: var(--price-bg);
+  color: var(--price-text);
 }
 
 .status-box.err {
