@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   LINE_HOME_URL,
   LINE_SHARE_BASE_URL,
+  buildPlainCopyText,
   buildTextSharePayload,
   openLineHome,
   openLineShareUrl,
@@ -113,5 +114,68 @@ describe('m1: buildTextSharePayload uses saved sourceText from translation resul
   it('returns empty string when result or translatedText is missing', () => {
     assert.equal(buildTextSharePayload(null), '');
     assert.equal(buildTextSharePayload({ sourceText: '你好', translatedText: '' }), '');
+  });
+});
+
+describe('buildPlainCopyText builds plain text from sections without fullText', () => {
+  it('formats structured sections with summary, prices, notes, and [?] entries', () => {
+    const text = buildPlainCopyText({
+      summary: '日式菜單',
+      sections: [
+        {
+          title: '主餐',
+          items: [
+            { translated: '豚骨拉麵', original: '豚骨ラーメン', price: '¥980', note: '濃厚湯頭' },
+            { translated: '無法辨識', original: '[?]', price: '¥500', note: '' },
+          ],
+        },
+      ],
+    });
+
+    assert.equal(
+      text,
+      '日式菜單\n\n【主餐】\n• 豚骨拉麵 (¥980) / 豚骨ラーメン\n  濃厚湯頭\n• 無法辨識 (¥500) / [?]'
+    );
+  });
+
+  it('preserves paragraphs and internal line breaks in plain text translation mode', () => {
+    const text = buildPlainCopyText({
+      sceneType: '一般文字翻譯',
+      summary: '',
+      sections: [
+        {
+          title: '營業時間',
+          items: [
+            {
+              translated: '週一至週五 11:00 - 21:00\n最後點餐 20:30',
+              original: '月〜金 11:00 - 21:00\nラストオーダー 20:30',
+              price: '',
+              note: '',
+            },
+          ],
+        },
+        {
+          title: '注意事項',
+          items: [
+            {
+              translated: '店內全面禁菸',
+              original: '店内全面禁煙',
+              price: '',
+              note: '',
+            },
+          ],
+        },
+      ],
+    });
+
+    assert.equal(
+      text,
+      '【營業時間】\n• 週一至週五 11:00 - 21:00\n最後點餐 20:30\n月〜金 11:00 - 21:00\nラストオーダー 20:30\n\n【注意事項】\n• 店內全面禁菸 / 店内全面禁煙'
+    );
+  });
+
+  it('returns empty string when sections are empty even if legacy fullText is present', () => {
+    assert.equal(buildPlainCopyText(null), '');
+    assert.equal(buildPlainCopyText({ sections: [], fullText: 'should not be used' }), '');
   });
 });

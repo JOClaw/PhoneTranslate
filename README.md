@@ -55,7 +55,7 @@ node --test tests/api.test.js
 
 各測試檔涵蓋範圍：
 
-- `tests/api.test.js`：Gemini 以 Header 傳送 API Key、請求逾時中止、回應截斷偵測、非 JSON 200 回應處理、OpenAI 400 參數降級重試、重複行摺疊，以及 `listModels` 模型偵測與錯誤安全處理。
+- `tests/api.test.js`：Gemini 以 Header 傳送 API Key、請求逾時中止、回應截斷偵測、非 JSON 200 回應處理、OpenAI 400 參數降級重試、圖片翻譯全圖覆蓋提示詞與去重（含 `[?]` 保留與空結果錯誤處理），以及 `listModels` 模型偵測與錯誤安全處理。
 - `tests/models.test.js`：可用模型過濾與排序、預設模型挑選、空清單／偵測失敗與已儲存模型不在清單中的保留邏輯，以及舊版儲存相容性。
 - `tests/image-translator.test.js`：圖片翻譯競態條件保護（切換圖片時捨棄過期結果與錯誤、防止重複觸發與取消進行中請求）。
 - `tests/image-utils.test.js`：圖片一律經 Canvas 重編碼以移除 EXIF 與縮放尺寸，並以 `URL.createObjectURL` 解碼與釋放資源。

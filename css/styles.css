@@ -935,6 +935,7 @@ button {
   font-weight: 700;
   color: var(--text-primary);
   line-height: 1.35;
+  white-space: pre-wrap;
 }
 
 .menu-item-price {
@@ -952,6 +953,7 @@ button {
   font-size: 13.5px;
   color: var(--text-secondary);
   line-height: 1.4;
+  white-space: pre-wrap;
 }
 
 .menu-item-note {

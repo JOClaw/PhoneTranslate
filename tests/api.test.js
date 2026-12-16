@@ -1,6 +1,7 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { listModels, testConnection, translateImage, translateText } from '../js/api.js';
+import { DEMO_MENU_SAMPLE } from '../js/config.js';
 
 const originalFetch = globalThis.fetch;
 const originalSetTimeout = globalThis.setTimeout;
@@ -144,8 +145,12 @@ describe('M4: fetch timeouts for text and image requests', () => {
                       notes: '',
                       sceneType: '餐廳菜單',
                       summary: '',
-                      sections: [],
-                      fullText: 'Hello',
+                      sections: [
+                        {
+                          title: '主要內容',
+                          items: [{ translated: 'Hello', original: 'こんにちは', price: '', note: '' }],
+                        },
+                      ],
                     }),
                   },
                 ],
@@ -166,8 +171,12 @@ describe('M4: fetch timeouts for text and image requests', () => {
                 notes: '',
                 sceneType: '餐廳菜單',
                 summary: '',
-                sections: [],
-                fullText: 'Hello',
+                sections: [
+                  {
+                    title: '主要內容',
+                    items: [{ translated: 'Hello', original: 'こんにちは', price: '', note: '' }],
+                  },
+                ],
               }),
             },
           },
@@ -511,71 +520,250 @@ describe('m2: OpenAI 400 parameter fallback retry loop', () => {
   });
 });
 
-describe('m3: collapseRepeatedLines preserves legitimate repeats and collapses degeneration loops', () => {
-  function mockImageFullText(fullText) {
-    globalThis.fetch = async () =>
-      makeJsonResponse({
-        candidates: [
-          {
-            finishReason: 'STOP',
-            content: {
-              parts: [
-                {
-                  text: JSON.stringify({
-                    detectedLanguage: '日文',
-                    sceneType: '餐廳菜單',
-                    summary: '',
-                    sections: [],
-                    fullText,
-                  }),
-                },
-              ],
+describe('Image translation prompt coverage, schema without fullText, and deduplication', () => {
+  function mockImageProviderResponse(payload) {
+    const calls = [];
+    globalThis.fetch = async (url, options) => {
+      const body = JSON.parse(options.body);
+      calls.push({ url, options, body });
+      if (url.includes('generativelanguage')) {
+        return makeJsonResponse({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [{ text: JSON.stringify(payload) }],
+              },
             },
+          ],
+        });
+      }
+      return makeJsonResponse({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: JSON.stringify(payload) },
           },
         ],
       });
+    };
+    return calls;
   }
 
-  it('preserves up to 3 consecutive identical lines such as repeated prices', async () => {
-    mockImageFullText('¥500\n¥500\n¥500');
+  const VALID_STRUCTURED_PAYLOAD = {
+    detectedLanguage: '日文',
+    sceneType: '餐廳菜單',
+    summary: '居酒屋菜單',
+    sections: [
+      {
+        title: '招牌料理',
+        items: [
+          { translated: '味噌湯', original: '味噌汁', price: '¥300', note: '' },
+        ],
+      },
+    ],
+  };
 
-    const result = await translateImage({
+  const VALID_PLAIN_PAYLOAD = {
+    detectedLanguage: '日文',
+    sceneType: '一般文字翻譯',
+    summary: '',
+    sections: [
+      {
+        title: '公告',
+        items: [
+          {
+            translated: '第一段內容\n第二行內容',
+            original: '一段目の内容\n二行目の内容',
+          },
+        ],
+      },
+    ],
+  };
+
+  for (const structured of [true, false]) {
+    const modeLabel = structured ? 'structured' : 'plain';
+    const validPayload = structured ? VALID_STRUCTURED_PAYLOAD : VALID_PLAIN_PAYLOAD;
+
+    it(`omits fullText from OpenAI request schema and prompt (${modeLabel} mode) while keeping frequency_penalty 0.25`, async () => {
+      const calls = mockImageProviderResponse(validPayload);
+
+      await translateImage({
+        image: SAMPLE_IMAGE,
+        sourceLang: 'ja',
+        targetLang: 'zh-TW',
+        structured,
+        config: OPENAI_CONFIG,
+      });
+
+      assert.equal(calls.length, 1);
+      const { body } = calls[0];
+      assert.equal(body.frequency_penalty, 0.25);
+      assert.equal(body.temperature, 0.15);
+      assert.equal(body.max_completion_tokens, 6000);
+
+      const schema = body.response_format.json_schema.schema;
+      assert.equal('fullText' in schema.properties, false);
+      assert.equal(schema.required.includes('fullText'), false);
+
+      const userPrompt = body.messages[1].content[0].text;
+      assert.equal(/fullText/i.test(userPrompt), false);
+    });
+
+    it(`omits fullText from Gemini request schema and prompt (${modeLabel} mode)`, async () => {
+      const calls = mockImageProviderResponse(validPayload);
+
+      await translateImage({
+        image: SAMPLE_IMAGE,
+        sourceLang: 'ja',
+        targetLang: 'zh-TW',
+        structured,
+        config: GEMINI_CONFIG,
+      });
+
+      assert.equal(calls.length, 1);
+      const { body } = calls[0];
+      const schema = body.generationConfig.responseSchema;
+      assert.equal('fullText' in schema.properties, false);
+      assert.equal(schema.required.includes('fullText'), false);
+
+      const userPrompt = body.contents[0].parts[0].text;
+      assert.equal(/fullText/i.test(userPrompt), false);
+    });
+
+    it(`prompts full-image region coverage, [?] unreadable marker, and no skip/omit instruction (${modeLabel} mode)`, async () => {
+      const calls = mockImageProviderResponse(validPayload);
+
+      await translateImage({
+        image: SAMPLE_IMAGE,
+        sourceLang: 'ja',
+        targetLang: 'zh-TW',
+        structured,
+        config: OPENAI_CONFIG,
+      });
+
+      const prompt = calls[0].body.messages[1].content[0].text;
+      // Must NOT tell the model to skip/omit illegible text or limit to clearly legible text
+      assert.equal(/\bskip\b/i.test(prompt), false, 'prompt must not instruct skipping');
+      assert.equal(/\bomit\b/i.test(prompt), false, 'prompt must not instruct omitting');
+      assert.equal(/clearly legible/i.test(prompt), false, 'prompt must not restrict to clearly legible text');
+
+      // Must instruct scanning the entire image and covering all regions before finishing
+      assert.match(prompt, /entire image/i);
+      assert.match(prompt, /region/i);
+      assert.match(prompt, /right-to-left/i);
+      assert.match(prompt, /\[\?\]/);
+      assert.match(prompt, /hallucinate|fabricate/i);
+      assert.match(prompt, /repeat/i);
+      assert.match(prompt, /merge/i);
+    });
+  }
+
+  it('normalizes structured and plain image responses without fullText and preserves plain-mode line breaks', async () => {
+    mockImageProviderResponse(VALID_STRUCTURED_PAYLOAD);
+    const structuredRes = await translateImage({
+      image: SAMPLE_IMAGE,
+      sourceLang: 'ja',
+      targetLang: 'zh-TW',
+      structured: true,
+      config: OPENAI_CONFIG,
+    });
+    assert.equal('fullText' in structuredRes, false);
+    assert.equal(structuredRes.sections.length, 1);
+    assert.equal(structuredRes.sections[0].items[0].translated, '味噌湯');
+
+    mockImageProviderResponse(VALID_PLAIN_PAYLOAD);
+    const plainRes = await translateImage({
       image: SAMPLE_IMAGE,
       sourceLang: 'ja',
       targetLang: 'zh-TW',
       structured: false,
       config: GEMINI_CONFIG,
     });
-
-    assert.equal(result.fullText, '¥500\n¥500\n¥500');
+    assert.equal('fullText' in plainRes, false);
+    assert.equal(plainRes.sceneType, '一般文字翻譯');
+    assert.equal(plainRes.sections[0].items[0].translated, '第一段內容\n第二行內容');
+    assert.equal(plainRes.sections[0].items[0].original, '一段目の内容\n二行目の内容');
   });
 
-  it('resets consecutive repeat count across blank lines', async () => {
-    mockImageFullText('¥500\n¥500\n\n¥500\n¥500');
+  it('throws a clear Traditional Chinese error when sections are empty or contain no valid items', async () => {
+    const emptyPayloads = [
+      { detectedLanguage: '日文', sceneType: '餐廳菜單', summary: '', sections: [] },
+      { detectedLanguage: '日文', sceneType: '餐廳菜單', summary: '', sections: [{ title: '菜單', items: [] }] },
+      {
+        detectedLanguage: '日文',
+        sceneType: '餐廳菜單',
+        summary: '',
+        sections: [{ title: '菜單', items: [{ translated: '  ', original: '', price: '¥500', note: '' }] }],
+      },
+      {
+        detectedLanguage: '日文',
+        sceneType: '一般文字翻譯',
+        summary: '',
+        sections: [],
+        fullText: 'legacy fullText should not mask empty sections',
+      },
+    ];
 
-    const result = await translateImage({
-      image: SAMPLE_IMAGE,
-      sourceLang: 'ja',
-      targetLang: 'zh-TW',
-      structured: false,
-      config: GEMINI_CONFIG,
-    });
-
-    assert.equal(result.fullText, '¥500\n¥500\n\n¥500\n¥500');
+    for (const payload of emptyPayloads) {
+      mockImageProviderResponse(payload);
+      await assert.rejects(
+        () =>
+          translateImage({
+            image: SAMPLE_IMAGE,
+            sourceLang: 'ja',
+            targetLang: 'zh-TW',
+            structured: true,
+            config: OPENAI_CONFIG,
+          }),
+        /重試.*清晰|清晰.*重試/
+      );
+    }
   });
 
-  it('collapses degeneration loops of 4 or more consecutive identical lines down to 1', async () => {
-    mockImageFullText('標題\n招牌拉麵\n招牌拉麵\n招牌拉麵\n招牌拉麵\n招牌拉麵\n結尾');
+  it('preserves multiple [?] unreadable items with the same price while still deduplicating normal identical items', async () => {
+    mockImageProviderResponse({
+      detectedLanguage: '日文',
+      sceneType: '餐廳菜單',
+      summary: '手寫菜單',
+      sections: [
+        {
+          title: '今日推薦',
+          items: [
+            { translated: '無法辨識', original: '[?]', price: '¥500', note: '' },
+            { translated: '無法辨識', original: '[?]', price: '¥500', note: '' },
+            { translated: '烤雞肉串', original: '焼き鳥', price: '¥500', note: '' },
+            { translated: '烤雞肉串', original: '焼き鳥', price: '¥500', note: '' },
+            { translated: '生啤酒', original: '生ビール', price: '¥600', note: '' },
+          ],
+        },
+      ],
+    });
 
     const result = await translateImage({
       image: SAMPLE_IMAGE,
       sourceLang: 'ja',
       targetLang: 'zh-TW',
-      structured: false,
-      config: GEMINI_CONFIG,
+      structured: true,
+      config: OPENAI_CONFIG,
     });
 
-    assert.equal(result.fullText, '標題\n招牌拉麵\n結尾');
+    const items = result.sections[0].items;
+    assert.equal(items.length, 4);
+    assert.deepEqual(
+      items.map((item) => [item.original, item.translated, item.price]),
+      [
+        ['[?]', '無法辨識', '¥500'],
+        ['[?]', '無法辨識', '¥500'],
+        ['焼き鳥', '烤雞肉串', '¥500'],
+        ['生ビール', '生啤酒', '¥600'],
+      ]
+    );
+  });
+
+  it('removes unused fullText field from DEMO_MENU_SAMPLE', () => {
+    assert.equal('fullText' in DEMO_MENU_SAMPLE.result, false);
+    assert.ok(DEMO_MENU_SAMPLE.result.sections.length > 0);
   });
 });
 

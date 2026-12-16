@@ -32,7 +32,7 @@ const TEXT_RESULT_SCHEMA = {
 const IMAGE_STRUCTURED_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['detectedLanguage', 'sceneType', 'summary', 'sections', 'fullText'],
+  required: ['detectedLanguage', 'sceneType', 'summary', 'sections'],
   properties: {
     detectedLanguage: {
       type: 'string',
@@ -49,7 +49,7 @@ const IMAGE_STRUCTURED_SCHEMA = {
     },
     sections: {
       type: 'array',
-      description: 'Logical sections of items in reading order; must contain at least 1 section whenever text is visible',
+      description: 'All logical sections of items covering every region of the image in reading order; must contain at least 1 section whenever text is visible',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -68,11 +68,11 @@ const IMAGE_STRUCTURED_SCHEMA = {
               properties: {
                 translated: {
                   type: 'string',
-                  description: 'Natural translation in target language',
+                  description: 'Natural translation in target language (or the target-language equivalent of "unreadable" if completely unreadable)',
                 },
                 original: {
                   type: 'string',
-                  description: 'Exact original text read from the image',
+                  description: 'Exact original text read from the image (use [?] for unreadable parts, or [?] if completely unreadable)',
                 },
                 price: {
                   type: 'string',
@@ -88,17 +88,13 @@ const IMAGE_STRUCTURED_SCHEMA = {
         },
       },
     },
-    fullText: {
-      type: 'string',
-      description: 'Clean plain-text version of the entire translation in reading order',
-    },
   },
 };
 
 const IMAGE_PLAIN_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['detectedLanguage', 'sceneType', 'summary', 'sections', 'fullText'],
+  required: ['detectedLanguage', 'sceneType', 'summary', 'sections'],
   properties: {
     detectedLanguage: {
       type: 'string',
@@ -114,7 +110,7 @@ const IMAGE_PLAIN_SCHEMA = {
     },
     sections: {
       type: 'array',
-      description: 'Text blocks/paragraphs in reading order for side-by-side original and translated comparison',
+      description: 'All text blocks/paragraphs covering every region of the image in reading order for side-by-side original and translated comparison',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -133,21 +129,17 @@ const IMAGE_PLAIN_SCHEMA = {
               properties: {
                 translated: {
                   type: 'string',
-                  description: 'Natural translation in target language',
+                  description: 'Natural translation in target language (or the target-language equivalent of "unreadable" if completely unreadable), preserving line breaks within multi-line paragraphs',
                 },
                 original: {
                   type: 'string',
-                  description: 'Exact original text read from the image',
+                  description: 'Exact original text read from the image (use [?] for unreadable parts, or [?] if completely unreadable), preserving line breaks within multi-line paragraphs',
                 },
               },
             },
           },
         },
       },
-    },
-    fullText: {
-      type: 'string',
-      description: 'Complete translated text preserving paragraphs and line breaks',
     },
   },
 };
@@ -500,62 +492,12 @@ async function runModel({ config, prompt, image = null, schema = null, schemaNam
   return callGemini({ config, prompt, image, schema, timeoutMs });
 }
 
-const REPEAT_COLLAPSE_THRESHOLD = 4;
-
-/**
- * Guards against LLM degeneration loops (e.g., repeating the same line 20+ times
- * on dense or blurry handwritten menus) by collapsing runs of 4+ consecutive
- * identical non-empty lines down to 1, while preserving legitimate short repeats
- * and resetting consecutive counts across blank lines.
- */
-export function collapseRepeatedLines(text, threshold = REPEAT_COLLAPSE_THRESHOLD) {
-  if (!text) return '';
-  const lines = String(text).split(/\r?\n/);
-  const cleaned = [];
-  let runKey = '';
-  let runLines = [];
-
-  const flushRun = () => {
-    if (runLines.length === 0) return;
-    if (runLines.length >= threshold) {
-      cleaned.push(runLines[0]);
-    } else {
-      cleaned.push(...runLines);
-    }
-    runKey = '';
-    runLines = [];
-  };
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      flushRun();
-      if (cleaned.length > 0 && cleaned[cleaned.length - 1] !== '') {
-        cleaned.push('');
-      }
-      continue;
-    }
-
-    if (trimmed === runKey) {
-      runLines.push(line);
-    } else {
-      flushRun();
-      runKey = trimmed;
-      runLines = [line];
-    }
-  }
-
-  flushRun();
-  return cleaned.join('\n').trim();
-}
-
 function normalizeImageResult(parsed, fallbackLang, structured) {
   const detectedLanguage = String(parsed.detectedLanguage || fallbackLang || '').trim();
   const sceneType = structured
     ? String(parsed.sceneType || '其他圖片').trim()
     : '一般文字翻譯';
   const summary = structured ? String(parsed.summary || '').trim() : '';
-  const fullText = collapseRepeatedLines(String(parsed.fullText || '').trim());
 
   let sections = [];
   if (Array.isArray(parsed.sections)) {
@@ -573,6 +515,7 @@ function normalizeImageResult(parsed, fallbackLang, structured) {
               }))
               .filter((item) => {
                 if (!item.translated && !item.original) return false;
+                if (item.original === '[?]') return true;
                 const dedupKey = `${item.translated}|${item.original}|${item.price}`;
                 if (seenKeys.has(dedupKey)) return false;
                 seenKeys.add(dedupKey);
@@ -584,25 +527,8 @@ function normalizeImageResult(parsed, fallbackLang, structured) {
       .filter((sec) => sec.items.length > 0);
   }
 
-  // Consistency guard: in structured mode, if the model returned only fullText, wrap lines into a section
-  if (sections.length === 0 && fullText) {
-    const lines = fullText
-      .split(/\n+/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (lines.length > 0) {
-      sections = [
-        {
-          title: '主要內容',
-          items: lines.map((line) => ({
-            translated: line,
-            original: '',
-            price: '',
-            note: '',
-          })),
-        },
-      ];
-    }
+  if (sections.length === 0) {
+    throw new Error('無法辨識圖片中的有效文字內容，請重試或換一張較清晰的照片。');
   }
 
   return {
@@ -610,7 +536,6 @@ function normalizeImageResult(parsed, fallbackLang, structured) {
     sceneType,
     summary,
     sections,
-    fullText,
   };
 }
 
@@ -663,25 +588,30 @@ export async function translateImage({ image, sourceLang, targetLang, structured
     ? [
         `You are translating an image into ${tgt.promptName}.`,
         sourceInstruction,
-        'Carefully read every clearly legible text block in consistent reading order (top-to-bottom, left-to-right; or right-to-left for vertical Japanese menus), including stylized fonts, handwritten specials, prices, and footnotes.',
-        `CRITICAL: Every "translated" field, section "title", and "fullText" MUST be translated into ${tgt.promptName} (if Traditional Chinese, use natural Taiwan Traditional Chinese 繁體中文). NEVER copy untranslated source text into "translated" or "fullText".`,
-        'CRITICAL: Do NOT hallucinate or repeat the same word/item over and over. If a part of handwriting is blurry or illegible, skip it instead of repeating guesses.',
+        'COVERAGE FIRST: Before outputting any items, scan the ENTIRE image from edge to edge and identify EVERY distinct text region—including top, middle, bottom, left, right, bordered or boxed panels, columns, headers, footnotes, and small corner notes. Work through every region one by one, listing every visible item in each region, and do NOT stop until all regions in the image have been covered.',
+        'READING ORDER: Follow natural reading order within each region (top-to-bottom, left-to-right for horizontal text; right-to-left columns for vertical Japanese text). When the layout is divided into multiple regions or panels, complete one region before moving to the next.',
+        `CRITICAL: Every "translated" field and section "title" MUST be translated into ${tgt.promptName} (if Traditional Chinese, use natural Taiwan Traditional Chinese 繁體中文). NEVER copy untranslated source text into "translated".`,
+        `UNREADABLE TEXT POLICY: Do NOT drop or leave out visible items because handwriting, calligraphy, or print is blurry, stylized, or hard to read. Still include an entry for every visible item: put the readable characters in "original" and use the fixed marker "[?]" for any unreadable part. If an item is completely unreadable, set "original" to "[?]" and write the meaning of "unreadable" in ${tgt.promptName} for "translated". If its price is readable, still fill in "price". NEVER guess, invent, or fabricate text.`,
+        'NO LOOPS OR HALLUCINATION: Do NOT hallucinate non-existent text and do NOT repeat the same word or item in a loop. List each item that actually exists in the image exactly once.',
         'STRICT FORMATTING RULES:',
-        '1. Always group all visible items into "sections" (if there are no explicit headings on the image, put all items under a single section titled "主要內容"). Never leave "sections" empty when text is visible.',
-        '2. Every distinct menu item, sign line, or label entry MUST be its own object in "items" with "translated", "original", "price", and "note".',
+        '1. Group all visible items into "sections" under their matching headings (if there are no explicit headings on the image, put all items under a single section titled "主要內容"). Place every item under its correct heading, and never leave "sections" empty when text is visible.',
+        '2. Every distinct menu item, sign line, or label entry MUST be its own separate object in "items" with "translated", "original", "price", and "note". NEVER merge multiple distinct items into one entry.',
         '3. Preserve prices exactly with their currency symbol (e.g., ¥980, $12.50) in "price", or "" if none.',
         '4. For dishes or culturally specific items, add a concise helpful note in "note" (broth/meat/spiciness/set contents), or "" if self-explanatory.',
         '5. Choose "sceneType" strictly from: 餐廳菜單, 招牌・告示, 商品標籤, 文件・說明, 其他圖片.',
       ].join('\n')
     : [
-        `Translate all clearly legible text in this image into ${tgt.promptName} in natural reading order, keeping a structured side-by-side comparison of original and translated text.`,
+        `Translate ALL visible text in this image into ${tgt.promptName}, keeping a structured side-by-side comparison of original and translated text.`,
         sourceInstruction,
-        `CRITICAL: Every "translated" field, section "title", and "fullText" MUST contain the TRANSLATED text in ${tgt.promptName} (if Traditional Chinese, use natural Taiwan Traditional Chinese 繁體中文). NEVER output untranslated original Japanese/English text in "translated" or "fullText".`,
-        'CRITICAL: Do NOT repeat the same word or line in a loop. If handwritten text is illegible, omit it instead of repeating guesses.',
+        'COVERAGE FIRST: Before outputting any items, scan the ENTIRE image from edge to edge and identify EVERY distinct text region—including top, middle, bottom, left, right, bordered or boxed panels, columns, headers, footnotes, and small corner notes. Work through every region one by one, listing every visible text entry in each region, and do NOT stop until all regions in the image have been covered.',
+        'READING ORDER: Follow natural reading order within each region (top-to-bottom, left-to-right for horizontal text; right-to-left columns for vertical Japanese text). When the layout is divided into multiple regions or panels, complete one region before moving to the next.',
+        `CRITICAL: Every "translated" field and section "title" MUST contain the TRANSLATED text in ${tgt.promptName} (if Traditional Chinese, use natural Taiwan Traditional Chinese 繁體中文). NEVER output untranslated original Japanese/English text in "translated".`,
+        `UNREADABLE TEXT POLICY: Do NOT drop or leave out visible items or lines because handwriting, calligraphy, or print is blurry, stylized, or hard to read. Still include an entry for every visible item: put the readable characters in "original" and use the fixed marker "[?]" for any unreadable part. If an item is completely unreadable, set "original" to "[?]" and write the meaning of "unreadable" in ${tgt.promptName} for "translated". If a price or number is readable, preserve it accurately. NEVER guess, invent, or fabricate text.`,
+        'NO LOOPS OR HALLUCINATION: Do NOT hallucinate non-existent text and do NOT repeat the same word or line in a loop. List each item or line that actually exists in the image exactly once.',
         'STRICT FORMATTING RULES:',
-        '1. Group all visible paragraphs, lines, or text blocks into "sections" in reading order (if there are no explicit headings, use a single section titled "主要內容"). Never leave "sections" empty when text is visible.',
-        '2. Each distinct paragraph or text line MUST be an object in "items" with both "translated" and "original" (exact original text from the image).',
-        '3. Also put the complete translated text (preserving paragraphs and line breaks) into "fullText". Set "sceneType" to "一般文字翻譯" and "summary" to "".',
+        '1. Group all visible paragraphs, lines, or text blocks into "sections" under their matching headings in reading order (if there are no explicit headings, use a single section titled "主要內容"). Place every entry under its correct heading, and never leave "sections" empty when text is visible.',
+        '2. Each distinct paragraph, item, or text line MUST be its own separate object in "items" with both "translated" and "original" (exact original text from the image). NEVER merge distinct items or paragraphs into one entry, and preserve line breaks within multi-line paragraphs.',
+        '3. Set "sceneType" to "一般文字翻譯" and "summary" to "".',
       ].join('\n');
 
   const raw = await runModel({

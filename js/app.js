@@ -19,6 +19,7 @@ import {
 import {
   LINE_SHARE_BASE_URL,
   MAX_LINE_SHARE_URL_LEN,
+  buildPlainCopyText,
   buildTextSharePayload,
   openLineHome,
   openLineShareUrl,
@@ -733,26 +734,6 @@ function updateImageResultViewMode() {
   els.plainImageResultCard.hidden = !showingPlain;
   els.menuTapHint.hidden = showingPlain;
   els.toggleRawViewBtn.textContent = showingPlain ? '結構卡片' : '純文字';
-}
-
-function buildPlainCopyText(result) {
-  if (!result) return '';
-  if (result.sections && result.sections.length > 0) {
-    const lines = [];
-    if (result.summary) lines.push(result.summary, '');
-    for (const sec of result.sections) {
-      if (sec.title) lines.push(`【${sec.title}】`);
-      for (const item of sec.items || []) {
-        const pricePart = item.price ? ` (${item.price})` : '';
-        const origPart = item.original ? ` / ${item.original}` : '';
-        lines.push(`• ${item.translated}${pricePart}${origPart}`);
-        if (item.note) lines.push(`  ${item.note}`);
-      }
-      lines.push('');
-    }
-    return lines.join('\n').trim();
-  }
-  return result.fullText || '';
 }
 
 function loadMenuDemo() {

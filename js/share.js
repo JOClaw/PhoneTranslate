@@ -36,3 +36,28 @@ export function buildTextSharePayload(result) {
   }
   return parts.join('\n');
 }
+
+export function buildPlainCopyText(result) {
+  if (!result || !Array.isArray(result.sections) || result.sections.length === 0) return '';
+  const lines = [];
+  if (result.summary) lines.push(result.summary, '');
+  for (const sec of result.sections) {
+    if (sec.title) lines.push(`【${sec.title}】`);
+    for (const item of sec.items || []) {
+      const mainText = item.translated || item.original || '';
+      const pricePart = item.price ? ` (${item.price})` : '';
+      const hasOriginal = Boolean(item.original && item.original !== mainText);
+      const isMultiline = mainText.includes('\n') || (hasOriginal && item.original.includes('\n'));
+      if (isMultiline) {
+        lines.push(`• ${mainText}${pricePart}`);
+        if (hasOriginal) lines.push(item.original);
+      } else {
+        const origPart = hasOriginal ? ` / ${item.original}` : '';
+        lines.push(`• ${mainText}${pricePart}${origPart}`);
+      }
+      if (item.note) lines.push(`  ${item.note}`);
+    }
+    lines.push('');
+  }
+  return lines.join('\n').trim();
+}
